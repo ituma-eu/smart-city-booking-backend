@@ -253,6 +253,24 @@ class BookableController {
   }
 
   /**
+   * The assigned user (glossary "Zugewiesener User") a body names for a
+   * bookable: the trimmed id, or none for `null` and an empty value. A
+   * body that leaves the field out keeps the stored one, so a client that
+   * does not know the field never takes the assignment away.
+   *
+   * @param {Object} body - The request body.
+   * @param {Bookable} [existingBookable] - The stored bookable of an edit.
+   * @returns {string} The user id, or `""` for nobody.
+   */
+  static _assignedUserIdOf(body, existingBookable) {
+    const named = body?.assignedUserId;
+    if (named === undefined) {
+      return existingBookable?.assignedUserId ?? "";
+    }
+    return typeof named === "string" ? named.trim() : "";
+  }
+
+  /**
    * This method is used to create a new bookable object.
    * It first creates a new bookable object from the request body and assigns a unique id and the user id to it.
    * Then it checks if the maximum number of public bookables has been reached, if the bookable is public.
@@ -277,6 +295,9 @@ class BookableController {
       // The rights were asked of the tenant of the route, not of the body.
       bookable.tenantId = tenant;
       bookable.ownerUserId = user.id;
+      bookable.assignedUserId = BookableController._assignedUserIdOf(
+        request.body,
+      );
       // The review is the review service's alone (supervision spec §3).
       bookable.review = emptyReview();
 
@@ -355,6 +376,10 @@ class BookableController {
       if (typeof namedOwner !== "string" || namedOwner.trim() === "") {
         bookable.ownerUserId = existingBookable.ownerUserId;
       }
+      bookable.assignedUserId = BookableController._assignedUserIdOf(
+        request.body,
+        existingBookable,
+      );
 
       if (!existingBookable.isPublic && bookable.isPublic) {
         if (

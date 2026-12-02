@@ -18,9 +18,10 @@
  * out with its event only (§5.2: no leak over embedded objects): the
  * events of the tenant are loaded once per call, and only when a ticket
  * is among the offers. What leaves is the entity as the manager read it,
- * without its review (glossary "Prüfstatus") and without the member who
- * created it (`ownerUserId`, a mail address, ECCdigital/tickets#260): the
- * module decides records, not fields, and these are the two fields it
+ * without its review (glossary "Prüfstatus"), without the member who
+ * created it (`ownerUserId`, a mail address, ECCdigital/tickets#260) and
+ * without the user assigned to it (`assignedUserId`, a mail address too):
+ * the module decides records, not fields, and these are the fields it
  * removes - once, here, so no public answer carries a status, a private
  * reason or a person and asking twice answers the same. It also empties
  * the participation link of an event with registration
@@ -111,8 +112,9 @@ const hangsOnEvent = (offer) =>
   offer?.type === BOOKABLE_TYPES.TICKET && Boolean(offer.eventId);
 
 /**
- * The offer as the public gets it: the same entity, without its review
- * and without the member who created it, and an event with registration
+ * The offer as the public gets it: the same entity, without its review,
+ * without the member who created it and without the user assigned to it,
+ * and an event with registration
  * without its participation link. A copy, so the record the manager read
  * keeps what the review service wrote; the same prototype, so the
  * handlers' entity methods still work.
@@ -124,6 +126,7 @@ function publicCopy(offer) {
   );
   delete copy.review;
   delete copy.ownerUserId;
+  delete copy.assignedUserId;
   if (copy instanceof Event && copy.participationLinkIsForBookersOnly) {
     copy.eventLocation = { ...copy.eventLocation, url: "" };
   }
