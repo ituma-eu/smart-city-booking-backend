@@ -32,6 +32,10 @@ const CHECKOUT_REASONS = {
   BOOKABLE_UNAVAILABLE: "checkout.bookable_unavailable",
   PARENT_UNAVAILABLE: "checkout.parent_unavailable",
   CHILD_UNAVAILABLE: "checkout.child_unavailable",
+  // A required attachment of a booked bookable is not confirmed, in a
+  // tenant that enforces them (`enforceRequiredAttachments`); the answer
+  // names the bookable and the attachments still to confirm.
+  ATTACHMENT_REQUIRED: "checkout.attachment_required",
 
   // time / duration
   OUTSIDE_OPENING_HOURS: "checkout.outside_opening_hours",
@@ -102,6 +106,7 @@ const REASON_BY_CHECK_TYPE = {
   [CHECK_TYPES.TIME_RELATION]: CHECKOUT_REASONS.TIME_REQUIRED,
   [CHECK_TYPES.PRICE_CATEGORY]: CHECKOUT_REASONS.NO_PRICE_CATEGORY,
   [CHECK_TYPES.MAX_AMOUNT]: CHECKOUT_REASONS.MAX_AMOUNT_EXCEEDED,
+  [CHECK_TYPES.ATTACHMENT_REQUIRED]: CHECKOUT_REASONS.ATTACHMENT_REQUIRED,
 };
 
 /**

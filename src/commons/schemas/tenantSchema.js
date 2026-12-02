@@ -116,6 +116,10 @@ const tenantSchemaDefinition = {
   paymentPurposeSuffix: { type: String, default: "" },
   applications: { type: Array, default: [] },
   maxBookingAdvanceInMonths: { type: Number, default: null },
+  // Whether a self-booking is refused while an attachment marked `required`
+  // of a booked bookable is not confirmed. Off, `required` is a hint for
+  // the client alone.
+  enforceRequiredAttachments: { type: Boolean, default: false },
   defaultEventCreationMode: { type: String, default: "" },
   enablePublicStatusView: { type: Boolean, default: false },
   notifyOnNewBooking: { type: Boolean, default: true },
