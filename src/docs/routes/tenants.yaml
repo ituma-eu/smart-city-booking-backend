@@ -69,7 +69,9 @@
         description: |
           `missing_name`, `missing_contact_name` or `invalid_mail` (with
           `params.field`); or a media reference that may not be stored
-          (`media_reference_unknown`, `media_reference_not_public`).
+          (`media_reference_unknown`, `media_reference_not_public`); or a
+          webhook application that breaks a rule
+          (`invalid_webhook_application`, see `PUT /api/tenants`).
       "403":
         description: |
           No right to create (`forbidden`), or a Selbst-Anlage without
@@ -106,6 +108,12 @@
       `params.missing` naming `{ type?, id?, field, reason }` per secret;
       the secret has to be typed again. A mail secret the body leaves out
       counts as the marker.
+      An application with `type: "webhook"` is a webhook of the tenant
+      (`docs/webhooks.md`): `id` (letters, digits, `_`, `-`; unique among
+      the tenant's applications), `active`, `url` (`https`, no credentials,
+      no loopback or private address), `secret` (16 to 256 characters, write
+      only, bound to `url`) and `events`, patterns over the catalogue of
+      domain events (`*`, `booking.*`, `booking.committed`).
     security:
       - bearerAuth: []
     requestBody:
@@ -153,6 +161,12 @@
           of an existing tenant needs no contact fields.
           `secret_required`: `__stored_secret__` for a secret whose server or
           account changed (`params.missing`).
+          `invalid_webhook_application`: a webhook application breaks a rule;
+          `params` names its `id`, the `field` and the `reason` (`invalid_id`,
+          `id_not_unique`, `invalid_url`, `https_required`,
+          `credentials_not_allowed`, `private_address`, `secret_required`,
+          `secret_length`, `events_required`, `unknown_pattern` with
+          `pattern`).
       "403":
         description: Neither owner of the tenant named by `id` nor instance owner, or no right to pick the medium
       "409":
