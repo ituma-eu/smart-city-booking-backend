@@ -1,7 +1,7 @@
 /**
  * The group booking lifecycle (spec part 1, section 7; part 2, section 9):
  * the transitions of a group booking, each declaring its effects as steps
- * of the same pipeline over the same six adapters the single lifecycle
+ * of the same pipeline over the same adapters the single lifecycle
  * runs on. A group has no state of its own; its state is the state its
  * members share (glossary "Gruppenzustand"). A transition writes and
  * provisions member by member - every row of a member carries its
@@ -58,6 +58,7 @@ const {
 } = require("../payment/cancellation-refund-service");
 const { ConflictError, NotFoundError } = require("../../../errors/BaseError");
 const { BOOKING_HOOK_TYPES } = require("../../entities/booking/bookingHook");
+const { announceEach } = require("./booking-domain-events");
 
 /** Whether the group as a whole has a price. */
 function isPricedGroup(bookings) {
@@ -157,6 +158,7 @@ function nextStateOf(run, group, from, booking) {
  * @param {Object} adapters.payment
  * @param {Object} adapters.mail
  * @param {Object} adapters.workflow
+ * @param {Object} [adapters.domainEvents] Without it nothing is announced
  * @param {function(): number} [adapters.clock]
  */
 function createGroupBookingLifecycle(adapters) {
@@ -167,6 +169,7 @@ function createGroupBookingLifecycle(adapters) {
     payment,
     mail,
     workflow,
+    domainEvents,
     clock = Date.now,
   } = adapters;
 
@@ -361,6 +364,9 @@ function createGroupBookingLifecycle(adapters) {
         },
         { when: all(confirmed, priced) },
       ),
+      ...announceEach(domainEvents, transition, bookings, {
+        groupBookingId: group.id,
+      }),
       ...emitEach(bookings, WORKFLOW_EVENT.CREATE, trigger),
       notice("BOOKING_REQUEST_CONFIRMATION", {}, { when: requested }),
       ...paymentRequestSteps(
@@ -431,6 +437,9 @@ function createGroupBookingLifecycle(adapters) {
     return runPipeline(ctxOf(run, group, bookings, from), [
       ...saveEach(bookings, from, transition),
       ...accessEach(bookings, "provision", confirmed),
+      ...announceEach(domainEvents, transition, bookings, {
+        groupBookingId: group.id,
+      }),
       ...emitEach(bookings, WORKFLOW_EVENT.COMMIT, trigger),
       notice("FREE_BOOKING_CONFIRMATION", {}, { when: allConfirmed }),
       ...paymentRequestSteps(
@@ -603,6 +612,9 @@ function createGroupBookingLifecycle(adapters) {
         },
         { when: all(wanted, isCancellation, pricedGroup(bookings)) },
       ),
+      ...announceEach(domainEvents, transition, bookings, {
+        groupBookingId: group.id,
+      }),
       ...emitEach(bookings, WORKFLOW_EVENT.REJECT, trigger),
       notice(
         "BOOKING_REJECTION",
