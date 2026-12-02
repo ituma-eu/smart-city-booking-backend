@@ -1,8 +1,9 @@
 /**
  * The booking lifecycle (glossary "Buchungslebenszyklus"; spec part 1,
  * section 8 and part 2, section 8): the transitions of a single booking,
- * each declaring its effects as steps of the pipeline over the six adapters
- * of the seam - store, access, documents, payment, mail, workflow.
+ * each declaring its effects as steps of the pipeline over the adapters
+ * of the seam - store, access, documents, payment, mail, workflow and,
+ * where given, domainEvents (`booking-domain-events.js`).
  *
  * `createBookingLifecycle(adapters)` builds an instance over any adapters;
  * the default instance below runs over the production adapters in
@@ -55,6 +56,7 @@ const {
   FAILURE_REASON,
   logTransition,
 } = require("./booking-log");
+const { announceEach } = require("./booking-domain-events");
 
 const WORKFLOW_EVENT = Object.freeze({
   CREATE: "onCreate",
@@ -281,6 +283,7 @@ function provisionFailureNotice(notice) {
  * @param {Object} adapters.payment
  * @param {Object} adapters.mail
  * @param {Object} adapters.workflow
+ * @param {Object} [adapters.domainEvents] Without it nothing is announced
  * @param {function(): number} [adapters.clock]
  */
 function createBookingLifecycle(adapters) {
@@ -291,6 +294,7 @@ function createBookingLifecycle(adapters) {
     payment,
     mail,
     workflow,
+    domainEvents,
     clock = Date.now,
   } = adapters;
 
@@ -385,6 +389,7 @@ function createBookingLifecycle(adapters) {
         },
         { when: all(confirmed, priced(booking)) },
       ),
+      ...announceEach(domainEvents, transition, [booking]),
       step(
         PHASE.NOTIFY,
         "workflow",
@@ -463,6 +468,7 @@ function createBookingLifecycle(adapters) {
         () => access.provision(tenantId, bookingId),
         { when: confirmed },
       ),
+      ...announceEach(domainEvents, transition, [booking]),
       step(
         PHASE.NOTIFY,
         "workflow",
@@ -660,6 +666,7 @@ function createBookingLifecycle(adapters) {
         },
         { when: all(wanted, isCancellation, priced(booking)) },
       ),
+      ...announceEach(domainEvents, transition, [booking]),
       step(
         PHASE.NOTIFY,
         "workflow",
