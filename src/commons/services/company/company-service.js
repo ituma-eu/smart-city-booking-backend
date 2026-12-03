@@ -988,6 +988,38 @@ class CompanyService {
     return media;
   }
 
+  // Public company overview. Explicit whitelist: this feeds an
+  // unauthenticated endpoint, so never spread the entity here.
+  static async listPublicCompanies(tenantId) {
+    const [companies, counts] = await Promise.all([
+      CompanyManager.getCompanies(tenantId, { status: "verified" }),
+      OfferManager.countOnlineByCompany(tenantId),
+    ]);
+    return companies
+      .map((company) => {
+        const coordinates =
+          company.location && Array.isArray(company.location.coordinates)
+            ? company.location.coordinates
+            : null;
+        return {
+          id: company.id,
+          name: company.name,
+          slug: company.slug,
+          logoUrl: company.logoUrl,
+          industryId: company.industryId,
+          districtId: company.districtId,
+          city: company.city,
+          postalCode: company.postalCode,
+          lat: coordinates ? coordinates[1] : null,
+          lng: coordinates ? coordinates[0] : null,
+          acceptsUnsolicitedApplications:
+            company.acceptsUnsolicitedApplications === true,
+          onlineOfferCount: counts.get(company.id) || 0,
+        };
+      })
+      .sort((a, b) => String(a.name).localeCompare(String(b.name), "de"));
+  }
+
   static async getCompanyBranches(tenantId, companyId) {
     const branches = await CompanyBranchManager.getBranchesByCompany(
       tenantId,

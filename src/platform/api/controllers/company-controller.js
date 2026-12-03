@@ -277,6 +277,18 @@ class CompanyController {
     }
   }
 
+  static async getPublicCompanies(request, response) {
+    try {
+      const list = await CompanyService.listPublicCompanies(
+        request.params.tenant,
+      );
+      return response.status(200).send(list);
+    } catch (error) {
+      logger.error(error);
+      return response.sendStatus(500);
+    }
+  }
+
   static async updateProfile(request, response) {
     try {
       const tenantId = request.params.tenant;

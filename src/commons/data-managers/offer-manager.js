@@ -205,6 +205,15 @@ class OfferManager {
       .skip(skip);
     return raw.map((doc) => doc.toEntity());
   }
+  // Online offers per company → Map<companyId, count>
+  static async countOnlineByCompany(tenantId) {
+    const rows = await OfferModel.aggregate([
+      { $match: { tenantId, status: "Online" } },
+      { $group: { _id: "$companyId", count: { $sum: 1 } } },
+    ]);
+    return new Map(rows.map((row) => [row._id, row.count]));
+  }
+
   static async countByField(tenantId, field, value) {
     return OfferModel.countDocuments({ tenantId, [field]: value });
   }

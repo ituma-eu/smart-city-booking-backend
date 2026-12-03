@@ -635,4 +635,86 @@ describe("CompanyService", () => {
       expect(CompanyManager.storeCompany.called).to.equal(false);
     });
   });
+  describe("listPublicCompanies", () => {
+    let OfferManager;
+    const full = (over = {}) => ({
+      id: "c1",
+      name: "Beta GmbH",
+      slug: "beta",
+      logoUrl: "l",
+      industryId: "i",
+      districtId: "d",
+      city: "Kiel",
+      postalCode: "24103",
+      location: { type: "Point", coordinates: [10.1, 54.3] },
+      acceptsUnsolicitedApplications: true,
+      mail: "secret@x.de",
+      phone: "0431",
+      street: "Weg 1",
+      description: "intern",
+      status: "verified",
+      ...over,
+    });
+
+    beforeEach(() => {
+      OfferManager = {
+        countOnlineByCompany: sandbox.stub().resolves(new Map()),
+      };
+      CompanyManager.getCompanies = sandbox.stub().resolves([]);
+      mock("../../src/commons/data-managers/offer-manager", OfferManager);
+      CompanyService = mock.reRequire(
+        "../../src/commons/services/company/company-service",
+      );
+    });
+
+    it("returns only verified companies, sorted by name, with online offer counts", async () => {
+      CompanyManager.getCompanies.resolves([
+        full({ id: "c1", name: "Zeta" }),
+        full({ id: "c2", name: "Äpfel AG" }),
+      ]);
+      OfferManager.countOnlineByCompany.resolves(new Map([["c1", 3]]));
+      const list = await CompanyService.listPublicCompanies("kielregion");
+      expect(CompanyManager.getCompanies.firstCall.args).to.deep.equal([
+        "kielregion",
+        { status: "verified" },
+      ]);
+      expect(OfferManager.countOnlineByCompany.firstCall.args[0]).to.equal(
+        "kielregion",
+      );
+      expect(list.map((c) => c.id)).to.deep.equal(["c2", "c1"]);
+      expect(list[0].onlineOfferCount).to.equal(0);
+      expect(list[1].onlineOfferCount).to.equal(3);
+    });
+
+    it("exposes coordinates as lat/lng and null when the company has no location", async () => {
+      CompanyManager.getCompanies.resolves([
+        full({ id: "c1", name: "A" }),
+        full({ id: "c2", name: "B", location: null }),
+      ]);
+      const list = await CompanyService.listPublicCompanies("kielregion");
+      expect(list[0].lat).to.equal(54.3);
+      expect(list[0].lng).to.equal(10.1);
+      expect(list[1].lat).to.equal(null);
+      expect(list[1].lng).to.equal(null);
+    });
+
+    it("never exposes mail, phone, street or description", async () => {
+      CompanyManager.getCompanies.resolves([full()]);
+      const list = await CompanyService.listPublicCompanies("kielregion");
+      expect(Object.keys(list[0]).sort()).to.deep.equal([
+        "acceptsUnsolicitedApplications",
+        "city",
+        "districtId",
+        "id",
+        "industryId",
+        "lat",
+        "lng",
+        "logoUrl",
+        "name",
+        "onlineOfferCount",
+        "postalCode",
+        "slug",
+      ]);
+    });
+  });
 });

@@ -168,6 +168,7 @@ router.get(
   CompanyController.getMyContext,
 );
 router.get("/companies/unsolicited", CompanyController.getUnsolicitedCompanies);
+router.get("/companies/public", CompanyController.getPublicCompanies);
 router.get(
   "/companies/:id",
   AuthenticationController.isSignedIn,

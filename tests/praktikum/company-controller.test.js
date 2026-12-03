@@ -396,6 +396,32 @@ describe("CompanyController — authz & handlers", () => {
     });
   });
 
+  describe("getPublicCompanies", () => {
+    it("answers 200 without a signed-in user", async () => {
+      const list = [{ id: "c1", name: "A", onlineOfferCount: 2 }];
+      CompanyService.listPublicCompanies = sandbox.stub().resolves(list);
+      const r = res();
+      await CompanyController.getPublicCompanies(
+        { params: { tenant: "kielregion" }, query: {}, body: {} },
+        r,
+      );
+      expect(r.statusCode).to.equal(200);
+      expect(r.body).to.equal(list);
+      expect(CompanyService.listPublicCompanies.firstCall.args[0]).to.equal(
+        "kielregion",
+      );
+    });
+
+    it("answers 500 when the service fails", async () => {
+      CompanyService.listPublicCompanies = sandbox
+        .stub()
+        .rejects(new Error("boom"));
+      const r = res();
+      await CompanyController.getPublicCompanies(req(), r);
+      expect(r.statusCode).to.equal(500);
+    });
+  });
+
   describe("getMyContext — role detection for redirect", () => {
     it("tenant admin → role admin", async () => {
       asAdmin();
