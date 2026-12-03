@@ -94,6 +94,9 @@ async function main() {
   console.log(`Target: ${describeTarget(process.env.DB_URL)}, tenant: ${args.tenant}, mode: ${mode}`);
 
   // Open the log before connecting so a bad path fails before anything is written.
+  if (args.apply && fs.existsSync(args.log) && fs.statSync(args.log).size > 0) {
+    throw new Error("--log file already exists, choose a new file per run");
+  }
   const logFd = args.apply ? fs.openSync(args.log, "a") : null;
   await mongoose.connect(process.env.DB_URL);
   const db = mongoose.connection.db;

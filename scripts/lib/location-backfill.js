@@ -109,6 +109,8 @@ const isPoint = (v) =>
   v.coordinates.length === 2 &&
   v.coordinates.every((n) => typeof n === "number" && Number.isFinite(n));
 
+// A log holds exactly one apply run (the CLI refuses to append to an existing
+// log), so a not-applied line can never suppress another run's write.
 // Parses the JSONL log into the entries that may be reverted. Throws on any
 // malformed line, unknown collection or invalid Point, so the caller can abort
 // before the first write. Entries marked "not-applied" are skipped.
@@ -151,14 +153,18 @@ function revertEntriesFromLog(lines) {
 function describeTarget(dbUrl) {
   const unparseable = "(unparseable DB_URL)";
   if (typeof dbUrl !== "string") return unparseable;
-  const m = /^mongodb(?:\+srv)?:\/\/([^?]*)/.exec(dbUrl.trim());
+  const m = /^mongodb(?:\+srv)?:\/\/(.*)$/s.exec(dbUrl.trim());
   if (!m) return unparseable;
-  const rest = m[1].slice(m[1].lastIndexOf("@") + 1);
+  // Drop everything up to the LAST "@" of the whole string first (credentials
+  // may contain "?", "/" or "@"), only then strip the query and split.
+  const afterAuth = m[1].slice(m[1].lastIndexOf("@") + 1);
+  const rest = afterAuth.split("?")[0];
   const slash = rest.indexOf("/");
   const hosts = slash === -1 ? rest : rest.slice(0, slash);
   const db = slash === -1 ? "" : rest.slice(slash + 1);
-  if (!/^[A-Za-z0-9._\-\[\]:]+(,[A-Za-z0-9._\-\[\]:]+)*$/.test(hosts)) return unparseable;
-  if (!/^[A-Za-z0-9._\-]*$/.test(db)) return unparseable;
+  if (rest.includes("@")) return unparseable;
+  if (!hosts.split(",").every((h) => /^[A-Za-z0-9._-]+(:\d+)?$/.test(h))) return unparseable;
+  if (!/^[A-Za-z0-9._-]*$/.test(db)) return unparseable;
   return `${hosts}/${db || "(no database)"}`;
 }
 

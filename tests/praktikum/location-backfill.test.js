@@ -257,6 +257,10 @@ describe("location backfill", () => {
       const out = describeTarget("mongodb://user:pa@ss@host:27017/db");
       expect(out).to.equal("host:27017/db");
     });
+    it("never leaks password fragments after a raw ? in the password", () => {
+      expect(describeTarget("mongodb://user:p?ss@host/db")).to.equal("host/db");
+      expect(describeTarget("mongodb://user:secret?x@h1,h2/db")).to.equal("h1,h2/db");
+    });
     it("handles no credentials", () => {
       expect(describeTarget("mongodb://host/db")).to.equal("host/db");
     });
