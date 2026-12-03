@@ -628,6 +628,72 @@ function runTimeInPastCheck({ originBookable, timeBegin, now = Date.now() }) {
   };
 }
 
+/**
+ * A tenant that enforces required attachments
+ * (`enforceRequiredAttachments`) takes a self-booking only where every
+ * attachment of the bookable marked `required` is confirmed with
+ * `accepted: true`. Without the setting `required` stays a hint for the
+ * client, as before. A status that is missing, names another attachment or
+ * carries anything but `true` confirms nothing; of several for one
+ * attachment the first counts, the one the booking stores.
+ *
+ * @param {Object} params
+ * @param {Array<{ id: string, accepted: boolean }>} [params.attachmentStatus]
+ *   The confirmations of the request. `undefined` means nobody asked - a
+ *   validation without the list - and passes; the completion always asks.
+ * @param {function(): Promise<Object|null>} params.readTenant Reads the
+ *   tenant; asked only for a bookable that has required attachments.
+ * @returns {Promise<Object>}
+ */
+async function runRequiredAttachmentsCheck({
+  originBookable,
+  attachmentStatus,
+  readTenant,
+}) {
+  const passed = {
+    checkType: CHECK_TYPES.ATTACHMENT_REQUIRED,
+    available: true,
+  };
+
+  if (attachmentStatus === undefined) {
+    return passed;
+  }
+
+  const required = (originBookable.attachments || []).filter(
+    (attachment) => attachment?.required === true,
+  );
+  if (required.length === 0) {
+    return passed;
+  }
+
+  const tenant = await readTenant();
+  if (tenant?.enforceRequiredAttachments !== true) {
+    return passed;
+  }
+
+  const statuses = Array.isArray(attachmentStatus) ? attachmentStatus : [];
+  const missing = required.filter(
+    (attachment) =>
+      statuses.find((status) => status?.id === attachment.id)?.accepted !==
+      true,
+  );
+  if (missing.length === 0) {
+    return passed;
+  }
+
+  throw {
+    checkType: CHECK_TYPES.ATTACHMENT_REQUIRED,
+    available: false,
+    message: `Für das Objekt ${originBookable.title} müssen alle Pflichtdokumente bestätigt werden.`,
+    bookableId: originBookable.id,
+    title: originBookable.title,
+    attachments: missing.map((attachment) => ({
+      id: attachment.id,
+      title: attachment.title,
+    })),
+  };
+}
+
 module.exports = {
   getBookedAmountForBookableWindow,
   runPermissionCheck,
@@ -643,4 +709,5 @@ module.exports = {
   runMaxBookingDateCheck,
   runMinBookingLeadTimeCheck,
   runTimeInPastCheck,
+  runRequiredAttachmentsCheck,
 };

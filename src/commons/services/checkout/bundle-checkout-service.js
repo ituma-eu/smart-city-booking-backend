@@ -202,7 +202,13 @@ class BundleCheckoutService {
     return this._countedAmounts;
   }
 
-  async createItemCheckoutService(bookableItem) {
+  /**
+   * @param {Object} bookableItem
+   * @param {Object} [options]
+   * @param {Array} [options.attachmentStatus] The confirmations the item's
+   *   required attachments are checked against; left out, nobody asks.
+   */
+  async createItemCheckoutService(bookableItem, { attachmentStatus } = {}) {
     const amountsInBooking = await this._amountsInBooking();
     const itemCheckoutService = new ItemCheckoutService(
       {
@@ -219,6 +225,7 @@ class BundleCheckoutService {
         externalCache: this.externalCache,
         amountInBooking: amountsInBooking?.get(bookableItem.bookableId),
         manualPriceEur: bookableItem.manualPriceEur,
+        attachmentStatus,
       },
       this.policy,
     );
@@ -293,9 +300,13 @@ class BundleCheckoutService {
   /**
    * Run per-item checks and enrich bookable items with prices in one pass
    * so each ItemCheckoutService is initialized only once.
+   * @param {Object} [options]
+   * @param {Array} [options.attachmentStatus] The confirmations the required
+   *   attachments of every item are checked against (mandatory add-ons are
+   *   items too); left out, that check passes.
    * @returns {Promise<{freeBookingAllowed: boolean, bookingDiscountPercent: number}>}
    */
-  async _checkAndEnrichBookableItemPrices() {
+  async _checkAndEnrichBookableItemPrices({ attachmentStatus } = {}) {
     let freeBookingAllowed = true;
     let bookingDiscountPercent = 0;
 
@@ -303,8 +314,10 @@ class BundleCheckoutService {
       const bookableItem = this.bookableItems[i];
       let itemCheckoutService = null;
       try {
-        itemCheckoutService =
-          await this.createItemCheckoutService(bookableItem);
+        itemCheckoutService = await this.createItemCheckoutService(
+          bookableItem,
+          { attachmentStatus },
+        );
         await itemCheckoutService.checkAll();
 
         bookableItem.regularPriceEur =
@@ -524,7 +537,10 @@ class BundleCheckoutService {
 
   /**
    * Validate all items and return aggregate prices without creating a booking.
-   * Throws the same check errors as checkAll() / prepareBooking().
+   * Throws the same check errors as checkAll() / prepareBooking(). The
+   * required attachments are checked only where the request names an
+   * `attachmentStatus` list: a validation before the customer was asked to
+   * confirm is about the slot alone.
    * @returns {Promise<{
    *   regularPriceEur: number,
    *   userPriceEur: number,
@@ -536,7 +552,11 @@ class BundleCheckoutService {
    */
   async validateAndGetPrices() {
     const { freeBookingAllowed, bookingDiscountPercent } =
-      await this._checkAndEnrichBookableItemPrices();
+      await this._checkAndEnrichBookableItemPrices({
+        attachmentStatus: Array.isArray(this.attachmentStatus)
+          ? this.attachmentStatus
+          : undefined,
+      });
 
     let regularPriceEur = 0;
     let regularGrossPriceEur = 0;
@@ -567,7 +587,11 @@ class BundleCheckoutService {
    * @returns {Promise<Booking>} - A promise that resolves to the prepared booking object.
    */
   async prepareBooking({ keepExistingId = false, existingId = null } = {}) {
-    await this._checkAndEnrichBookableItemPrices();
+    // A booking always answers for its required attachments: no list sent
+    // is nothing confirmed.
+    await this._checkAndEnrichBookableItemPrices({
+      attachmentStatus: this.attachmentStatus ?? [],
+    });
 
     const mergedAttachments = mergeAttachments(
       this.attachments,

@@ -16,6 +16,7 @@ const CHECK_TYPES = Object.freeze({
   BLOCK_PERIOD: "block-period",
   TIME_PERIOD: "time-period",
   VALIDITY_PERIOD: "validity-period",
+  ATTACHMENT_REQUIRED: "attachment-required",
 });
 
 module.exports = { CHECK_TYPES };

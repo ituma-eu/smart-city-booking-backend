@@ -497,6 +497,7 @@ class TenantController {
         "paymentPurposeSuffix",
         "applications",
         "maxBookingAdvanceInMonths",
+        "enforceRequiredAttachments",
         "defaultEventCreationMode",
         "enablePublicStatusView",
         "notifyOnNewBooking",

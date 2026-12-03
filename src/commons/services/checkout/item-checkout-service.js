@@ -33,6 +33,7 @@ const {
   runMaxBookingDateCheck,
   runMinBookingLeadTimeCheck,
   runTimeInPastCheck,
+  runRequiredAttachmentsCheck,
 } = require("../../availability/checkout-availability-checks");
 const {
   isTimeRelatedBookable,
@@ -84,6 +85,10 @@ class ItemCheckoutService {
    * @param {number|null} [manualPriceEur] Explicit net price per unit entered by
    *   the admin. Honored only under ADMIN_MANUAL, where it replaces the
    *   category/provider price; VAT, amount and coupons apply as usual.
+   * @param {Array<{ id: string, accepted: boolean }>} [attachmentStatus] The
+   *   attachments the request confirms, for the check of the required ones
+   *   (`checkRequiredAttachments`). Left out, that check passes: a
+   *   validation of availability does not ask it.
    * @param {string} [policy] The checkout policy (see checkout-policy.js).
    *   Under ADMIN_MANUAL no checks run and discounts are always suppressed.
    */
@@ -103,6 +108,7 @@ class ItemCheckoutService {
       requestCache,
       amountInBooking,
       manualPriceEur,
+      attachmentStatus,
     },
     policy = CheckoutPolicy.SELF_SERVICE,
   ) {
@@ -125,6 +131,7 @@ class ItemCheckoutService {
     this.amountInBooking =
       amountInBooking === undefined ? this.amount : Number(amountInBooking);
     this.couponCode = couponCode;
+    this.attachmentStatus = attachmentStatus;
     this.originBookable = null;
     this.bookWithoutDiscount = checkoutPolicy.bookWithoutDiscount(
       this.policy,
@@ -1103,6 +1110,14 @@ class ItemCheckoutService {
     });
   }
 
+  async checkRequiredAttachments() {
+    return runRequiredAttachmentsCheck({
+      originBookable: this.originBookable,
+      attachmentStatus: this.attachmentStatus,
+      readTenant: () => this.domainTenant(),
+    });
+  }
+
   async checkMaxAmount() {
     // The bookable's own maximum per booking and an external provider's
     // maximum both apply; the capacity itself is the availability check's.
@@ -1188,6 +1203,9 @@ class ItemCheckoutService {
         this.checkMaxBookingDate(),
         this.checkMinBookingLeadTime(),
       ]);
+      // After the others, so a slot that cannot be booked anyway names its
+      // conflict and not the confirmation still to give.
+      results.push(await this.checkRequiredAttachments());
       // Last, so a validation names a conflict first: the staff's booking
       // form validates a backwards booking over this validation, for
       // information only (ECCdigital/tickets#188).
@@ -1210,6 +1228,7 @@ class ItemCheckoutService {
       this.checkChildBookings(),
       this.checkMaxBookingDate(),
       this.checkMinBookingLeadTime(),
+      this.checkRequiredAttachments(),
       this.checkTimeInPast(),
     ]);
   }

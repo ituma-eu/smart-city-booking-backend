@@ -250,6 +250,11 @@ class CheckoutControllerV2 {
    *
    * Otherwise `{ success: true, data: { attempts, allValid, totals } }`
    * with one result per booking attempt (Ampel / per-slot UX).
+   *
+   * A body with an `attachmentStatus` list has the required attachments
+   * checked per attempt too (`checkout.attachment_required`, in a tenant
+   * that enforces them); without one the validation is about the slots
+   * alone, and the group checkout asks.
    */
   static async validateGroup(req, res) {
     const tenantId = req.params.tenant;
@@ -260,6 +265,7 @@ class CheckoutControllerV2 {
       bookingAttempts: rawBookingAttempts,
       couponCode,
       bookWithoutDiscount,
+      attachmentStatus,
     } = req.body;
 
     const { checkoutId, generated } = await resolveCheckoutId(
@@ -319,6 +325,7 @@ class CheckoutControllerV2 {
             couponCode,
             bookWithoutDiscount,
             checkoutId,
+            attachmentStatus,
           });
 
           try {
@@ -391,6 +398,7 @@ class CheckoutControllerV2 {
       paymentProvider,
       customFieldValues,
       couponCode,
+      attachmentStatus,
       name,
       mail,
       phone,
@@ -449,6 +457,7 @@ class CheckoutControllerV2 {
         bookWithoutDiscount,
         customFieldValues,
         couponCode,
+        attachmentStatus,
       }));
 
       const contactData = {
