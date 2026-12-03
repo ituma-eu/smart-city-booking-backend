@@ -10,6 +10,8 @@ OfferSchema.index({ tenantId: 1, status: 1 });
 OfferSchema.index({ tenantId: 1, districtId: 1 });
 OfferSchema.index({ tenantId: 1, industryId: 1 });
 OfferSchema.index({ location: "2dsphere" });
+// entries without coordinates keep location: null, which the index skips
+OfferSchema.index({ "additionalLocations.location": "2dsphere" });
 
 OfferSchema.methods.toEntity = function () {
   const Offer = require("../../entities/company/offer");

@@ -55,6 +55,29 @@ function getCoordinates(location) {
     : null;
 }
 
+// copy of the location fields of a company or branch; "" = head office
+function snapshotLocation(source, branchId) {
+  return {
+    branchId: branchId || "",
+    city: source.city || "",
+    postalCode: source.postalCode || "",
+    districtId: source.districtId || "",
+    location: source.location || null,
+  };
+}
+
+function toAdditionalLocationDto(entry) {
+  const coordinates = getCoordinates(entry && entry.location);
+  return {
+    branchId: (entry && entry.branchId) || "",
+    city: (entry && entry.city) || "",
+    postalCode: (entry && entry.postalCode) || "",
+    districtId: (entry && entry.districtId) || "",
+    lat: coordinates ? coordinates[1] : null,
+    lng: coordinates ? coordinates[0] : null,
+  };
+}
+
 function toOfferDto(offer) {
   const coordinates = getCoordinates(offer.location);
   return {
@@ -72,6 +95,9 @@ function toOfferDto(offer) {
     districtId: offer.districtId,
     lat: coordinates ? coordinates[1] : null,
     lng: coordinates ? coordinates[0] : null,
+    additionalLocations: Array.isArray(offer.additionalLocations)
+      ? offer.additionalLocations.map(toAdditionalLocationDto)
+      : [],
     requirements: offer.requirements,
     additionalInfo: offer.additionalInfo,
     aboutUs: offer.aboutUs,

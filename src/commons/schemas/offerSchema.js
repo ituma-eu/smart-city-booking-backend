@@ -13,6 +13,9 @@ const offerSchemaDefinition = {
   postalCode: { type: String, default: "" },
   districtId: { type: String, default: "" },
   location: { type: Object, default: null },
+  // further sites of the same company where the offer applies; entries are
+  // { branchId, city, postalCode, districtId, location (GeoJSON Point | null) }
+  additionalLocations: { type: Array, default: () => [] },
   requirements: { type: String, default: "" },
   additionalInfo: { type: String, default: "" },
   aboutUs: { type: String, default: "" },

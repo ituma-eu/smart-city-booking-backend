@@ -415,6 +415,100 @@ describe("OfferService", () => {
     });
   });
 
+  describe("additionalLocations", () => {
+    const Offer = require("../../src/commons/entities/company/offer");
+    const extra = {
+      branchId: "b2",
+      city: "Flensburg",
+      postalCode: "24937",
+      districtId: "district-flensburg",
+      location: { type: "Point", coordinates: [9.43, 54.78] },
+    };
+
+    it("toOfferDto returns additionalLocations with lat/lng and an empty list for legacy offers", async () => {
+      OfferManager.getOffer.resolves({
+        id: "o1",
+        companyId: "c1",
+        status: "Online",
+        location: { type: "Point", coordinates: [10.13, 54.32] },
+        additionalLocations: [
+          extra,
+          { ...extra, branchId: "b3", location: null },
+        ],
+      });
+      const dto = await OfferService.getCompanyOffer("kg", "c1", "o1");
+      expect(dto.additionalLocations).to.deep.equal([
+        {
+          branchId: "b2",
+          city: "Flensburg",
+          postalCode: "24937",
+          districtId: "district-flensburg",
+          lat: 54.78,
+          lng: 9.43,
+        },
+        {
+          branchId: "b3",
+          city: "Flensburg",
+          postalCode: "24937",
+          districtId: "district-flensburg",
+          lat: null,
+          lng: null,
+        },
+      ]);
+
+      OfferManager.getOffer.resolves({
+        id: "o2",
+        companyId: "c1",
+        status: "Online",
+        location: null,
+      });
+      const legacy = await OfferService.getCompanyOffer("kg", "c1", "o2");
+      expect(legacy.additionalLocations).to.deep.equal([]);
+      expect(legacy.lat).to.equal(null);
+    });
+
+    it("is part of the public and search DTOs", async () => {
+      OfferManager.searchOnline.resolves([
+        {
+          id: "o1",
+          status: "Online",
+          location: null,
+          additionalLocations: [extra],
+        },
+        { id: "o2", status: "Online", location: null },
+      ]);
+      const list = await OfferService.searchPublicOffers("kg", {});
+      expect(list[0].additionalLocations).to.have.length(1);
+      expect(list[1].additionalLocations).to.deep.equal([]);
+    });
+
+    it("Offer entity defaults additionalLocations to an empty array", () => {
+      expect(
+        new Offer({ id: "o1", tenantId: "t", companyId: "c" })
+          .additionalLocations,
+      ).to.deep.equal([]);
+      const a = new Offer({}).additionalLocations;
+      const b = new Offer({}).additionalLocations;
+      expect(a).to.not.equal(b);
+    });
+
+    it("keeps additionalLocations through load -> status action -> store", async () => {
+      OfferManager.getOffer.resolves(
+        new Offer({
+          id: "o1",
+          tenantId: "kg",
+          companyId: "c1",
+          status: "In Prüfung",
+          additionalLocations: [extra],
+        }),
+      );
+      await OfferService.approveOffer("kg", "o1");
+      const stored = OfferManager.storeOffer.firstCall.args[0];
+      expect(stored.status).to.equal("Online");
+      expect(stored.additionalLocations).to.deep.equal([extra]);
+    });
+  });
+
   describe("public", () => {
     it("getPublicOffer: 404 for a non-online offer", async () => {
       OfferManager.getOffer.resolves({ id: "o1", status: "Entwurf" });
@@ -1090,5 +1184,47 @@ describe("OfferManager — updateLocationSnapshots filter", () => {
   it("matches a real branch id exactly", async () => {
     await Manager.updateLocationSnapshots("kg", "c1", "b1", snapshot);
     expect(captured.filter.branchId).to.equal("b1");
+  });
+});
+
+describe("OfferManager — additionalLocations persistence", () => {
+  let updates;
+  let Manager;
+  let Offer;
+
+  beforeEach(() => {
+    updates = [];
+    mock("../../src/commons/data-managers/models/offerModel", {
+      updateOne: async (filter, update) => {
+        updates.push(update);
+      },
+    });
+    Manager = mock.reRequire("../../src/commons/data-managers/offer-manager");
+    Offer = mock.reRequire("../../src/commons/entities/company/offer");
+  });
+
+  afterEach(() => {
+    mock.stopAll();
+  });
+
+  it("storeOffer writes the loaded additionalLocations back unchanged", async () => {
+    const entries = [
+      {
+        branchId: "b2",
+        city: "Flensburg",
+        postalCode: "24937",
+        districtId: "d",
+        location: null,
+      },
+    ];
+    await Manager.storeOffer(
+      new Offer({
+        id: "o1",
+        tenantId: "kg",
+        companyId: "c1",
+        additionalLocations: entries,
+      }),
+    );
+    expect(updates[0].additionalLocations).to.deep.equal(entries);
   });
 });
