@@ -1243,7 +1243,7 @@ describe("OfferManager — searchOnline query building", () => {
 
   beforeEach(() => {
     sandbox = sinon.createSandbox();
-    captured = {};
+    captured = { pipelines: [], geoResults: {} };
     const FakeModel = {
       find(query) {
         captured.query = query;
@@ -1261,6 +1261,12 @@ describe("OfferManager — searchOnline query building", () => {
         };
         return chain;
       },
+      aggregate(pipeline) {
+        captured.pipelines.push(pipeline);
+        const key = pipeline[0].$geoNear.key;
+        return Promise.resolve(captured.geoResults[key] || []);
+      },
+      hydrate: (doc) => ({ toEntity: () => doc }),
     };
     mock("../../src/commons/data-managers/models/offerModel", FakeModel);
     OfferManager2 = mock.reRequire(
@@ -1291,29 +1297,185 @@ describe("OfferManager — searchOnline query building", () => {
     expect(or[0].title.$options).to.equal("i");
   });
 
-  it("builds a 2dsphere $near query for geo filters", async () => {
+  it("runs one $geoNear per location key with the shared filter", async () => {
     await OfferManager2.searchOnline("kg", {
       lat: 54.3,
       lng: 10.1,
       radiusMeters: 30000,
+      industryId: "industry-it",
+      excludeCompanyIds: ["blocked"],
     });
-    expect(captured.query.location.$near.$maxDistance).to.equal(30000);
-    expect(captured.query.location.$near.$geometry.coordinates).to.deep.equal([
-      10.1, 54.3,
+    expect(captured.pipelines).to.have.length(2);
+    const stages = captured.pipelines.map((p) => p[0].$geoNear);
+    expect(stages.map((g) => g.key)).to.deep.equal([
+      "location",
+      "additionalLocations.location",
     ]);
+    for (const geoNear of stages) {
+      expect(geoNear.near).to.deep.equal({
+        type: "Point",
+        coordinates: [10.1, 54.3],
+      });
+      expect(geoNear.distanceField).to.equal("_dist");
+      expect(geoNear.maxDistance).to.equal(30000);
+      expect(geoNear.spherical).to.equal(true);
+      // same filter as every other search, incl. blocked companies
+      expect(geoNear.query).to.deep.equal({
+        tenantId: "kg",
+        status: "Online",
+        industryId: "industry-it",
+        $and: [{ companyId: { $nin: ["blocked"] } }],
+      });
+    }
+    // $geoNear is the first stage; window = skip + limit
+    expect(captured.pipelines[0][2]).to.deep.equal({ $limit: 50 });
+    expect(captured.pipelines[0][1].$sort).to.deep.equal({
+      _dist: 1,
+      publishedAt: -1,
+      id: 1,
+    });
+  });
+
+  it("geo filter query without district/city equals the former query", async () => {
+    await OfferManager2.searchOnline("kg", {
+      lat: 54.3,
+      lng: 10.1,
+      radiusMeters: 1000,
+    });
+    expect(captured.pipelines[0][0].$geoNear.query).to.deep.equal({
+      tenantId: "kg",
+      status: "Online",
+    });
+  });
+
+  it("district filter matches main or additional location", async () => {
+    await OfferManager2.searchOnline("kg", { districtId: "d1" });
+    expect(captured.query.$and).to.deep.equal([
+      {
+        $or: [{ districtId: "d1" }, { "additionalLocations.districtId": "d1" }],
+      },
+    ]);
+    expect(captured.query).to.not.have.property("districtId");
+  });
+
+  it("city filter matches main or additional location", async () => {
+    await OfferManager2.searchOnline("kg", { city: "Kiel" });
+    expect(captured.query.$and).to.deep.equal([
+      { $or: [{ city: "Kiel" }, { "additionalLocations.city": "Kiel" }] },
+    ]);
+    expect(captured.query).to.not.have.property("city");
+  });
+
+  const GEO = { lat: 54.3, lng: 10.1, radiusMeters: 30000 };
+  const doc = (id, dist, publishedAt = "2026-01-01") => ({
+    id,
+    _dist: dist,
+    publishedAt: new Date(publishedAt),
+  });
+
+  it("radius search returns an offer once when main and additional location are both in range, at the nearer distance", async () => {
+    captured.geoResults = {
+      location: [doc("a", 900), doc("b", 500)],
+      "additionalLocations.location": [doc("a", 300)],
+    };
+    const result = await OfferManager2.searchOnline("kg", GEO);
+    expect(result.map((o) => [o.id, o._dist])).to.deep.equal([
+      ["a", 300],
+      ["b", 500],
+    ]);
+  });
+
+  it("radius search finds an offer only by its additional location", async () => {
+    captured.geoResults = {
+      "additionalLocations.location": [doc("only-extra", 700)],
+    };
+    const result = await OfferManager2.searchOnline("kg", GEO);
+    expect(result.map((o) => o.id)).to.deep.equal(["only-extra"]);
+  });
+
+  it("radius search sorts merged results by distance and applies offset and limit after merging", async () => {
+    captured.geoResults = {
+      location: [doc("a", 100), doc("c", 300), doc("e", 500)],
+      "additionalLocations.location": [doc("b", 200), doc("d", 400)],
+    };
+    const page1 = await OfferManager2.searchOnline("kg", {
+      ...GEO,
+      limit: 2,
+      offset: 0,
+    });
+    const page2 = await OfferManager2.searchOnline("kg", {
+      ...GEO,
+      limit: 2,
+      offset: 2,
+    });
+    const page3 = await OfferManager2.searchOnline("kg", {
+      ...GEO,
+      limit: 2,
+      offset: 4,
+    });
+    expect(page1.map((o) => o.id)).to.deep.equal(["a", "b"]);
+    expect(page2.map((o) => o.id)).to.deep.equal(["c", "d"]);
+    expect(page3.map((o) => o.id)).to.deep.equal(["e"]);
+    // each pipeline fetches skip + limit offers
+    expect(captured.pipelines[captured.pipelines.length - 1][2]).to.deep.equal({
+      $limit: 6,
+    });
+  });
+
+  it("breaks distance ties by publishedAt descending, then id", () => {
+    const merged = OfferManager2.mergeByNearestDistance(
+      [
+        [
+          doc("b", 100, "2026-01-01"),
+          doc("a", 100, "2026-01-01"),
+          doc("new", 100, "2026-03-01"),
+        ],
+      ],
+      0,
+      10,
+    );
+    expect(merged.map((o) => o.id)).to.deep.equal(["new", "a", "b"]);
+  });
+
+  it("caps the per-pipeline window", async () => {
+    await OfferManager2.searchOnline("kg", { ...GEO, offset: 50000 });
+    expect(captured.pipelines[0][2]).to.deep.equal({ $limit: 10000 });
+  });
+
+  it("search without geo filter is sorted by publishedAt and created as before", async () => {
+    let sorted;
+    const origFind = OfferManager2.searchOnline;
+    expect(origFind).to.be.a("function");
+    // re-mock with sort capture
+    mock("../../src/commons/data-managers/models/offerModel", {
+      find() {
+        const chain = {
+          sort: (spec) => {
+            sorted = spec;
+            return chain;
+          },
+          limit: () => chain,
+          skip: () => chain,
+          then: (resolve) => resolve([]),
+        };
+        return chain;
+      },
+    });
+    const Fresh = mock.reRequire(
+      "../../src/commons/data-managers/offer-manager",
+    );
+    await Fresh.searchOnline("kg", { districtId: "d1" });
+    expect(sorted).to.deep.equal({ publishedAt: -1, created: -1 });
   });
 
   it("passes through exact filters", async () => {
     await OfferManager2.searchOnline("kg", {
       industryId: "industry-it",
-      city: "Kiel",
       companyId: "c1",
-      districtId: "d1",
     });
     expect(captured.query.industryId).to.equal("industry-it");
-    expect(captured.query.city).to.equal("Kiel");
     expect(captured.query.companyId).to.equal("c1");
-    expect(captured.query.districtId).to.equal("d1");
+    expect(captured.query).to.not.have.property("$and");
   });
 
   it("minAge filter matches no-minAge OR minAge<=age", async () => {

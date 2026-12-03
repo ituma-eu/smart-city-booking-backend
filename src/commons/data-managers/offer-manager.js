@@ -18,6 +18,38 @@ function moderationSortSpec(filters) {
   return field === "created" ? { created: dir } : { [field]: dir, created: -1 };
 }
 
+// fetch window per $geoNear pipeline (skip + limit), see searchOnlineByDistance
+const MAX_GEO_WINDOW = 10000;
+const GEO_KEYS = ["location", "additionalLocations.location"];
+
+function timeOf(value) {
+  const time = value ? new Date(value).getTime() : 0;
+  return Number.isNaN(time) ? 0 : time;
+}
+
+// Merges raw $geoNear results (docs carrying `_dist`) into one list: each offer
+// once at its smallest distance, ordered by distance, then publishedAt
+// (newest first), then id; skip and limit are applied afterwards.
+function mergeByNearestDistance(lists, skip, limit) {
+  const nearest = new Map();
+  for (const list of lists) {
+    for (const doc of list) {
+      const known = nearest.get(doc.id);
+      if (!known || doc._dist < known._dist) {
+        nearest.set(doc.id, doc);
+      }
+    }
+  }
+  return [...nearest.values()]
+    .sort(
+      (a, b) =>
+        a._dist - b._dist ||
+        timeOf(b.publishedAt) - timeOf(a.publishedAt) ||
+        (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
+    )
+    .slice(skip, skip + limit);
+}
+
 class OfferManager {
   static async getOffersByCompany(tenantId, companyId) {
     const raw = await OfferModel.find({ tenantId, companyId }).sort({
@@ -135,14 +167,25 @@ class OfferManager {
     } else if (Array.isArray(filters.companyIds)) {
       query.companyId = { $in: filters.companyIds };
     }
+
+    // district and city match the main location or any additional location
+    const and = [];
     if (filters.districtId) {
-      query.districtId = filters.districtId;
+      and.push({
+        $or: [
+          { districtId: filters.districtId },
+          { "additionalLocations.districtId": filters.districtId },
+        ],
+      });
     }
     if (filters.city) {
-      query.city = filters.city;
+      and.push({
+        $or: [
+          { city: filters.city },
+          { "additionalLocations.city": filters.city },
+        ],
+      });
     }
-
-    const and = [];
     if (filters.q) {
       const term = { $regex: escapeRegex(filters.q), $options: "i" };
       and.push({
@@ -182,18 +225,7 @@ class OfferManager {
     const skip = Math.max(Number(filters.offset) || 0, 0);
 
     if (hasGeo) {
-      query.location = {
-        $near: {
-          $geometry: {
-            type: "Point",
-            coordinates: [filters.lng, filters.lat],
-          },
-          $maxDistance: filters.radiusMeters,
-        },
-      };
-      // $near already returns nearest-first; no explicit sort
-      const raw = await OfferModel.find(query).limit(limit).skip(skip);
-      return raw.map((doc) => doc.toEntity());
+      return OfferManager.searchOnlineByDistance(query, filters, skip, limit);
     }
 
     const raw = await OfferModel.find(query)
@@ -205,6 +237,50 @@ class OfferManager {
       .skip(skip);
     return raw.map((doc) => doc.toEntity());
   }
+
+  // Radius search over the main and all additional locations.
+  //
+  // MongoDB allows exactly one $geoNear per pipeline (and it must be the first
+  // stage), so the main location and the additional locations are queried by
+  // two separate pipelines and merged here: one entry per offer at its nearer
+  // distance, then skip/limit. Each pipeline fetches at most skip + limit
+  // offers (capped at MAX_GEO_WINDOW), so memory is bounded by two windows;
+  // offers beyond that window are not reachable by paging.
+  static async searchOnlineByDistance(query, filters, skip, limit) {
+    const window = Math.min(skip + limit, MAX_GEO_WINDOW);
+    const near = {
+      type: "Point",
+      coordinates: [filters.lng, filters.lat],
+    };
+    const [main, additional] = await Promise.all(
+      GEO_KEYS.map((key) =>
+        OfferModel.aggregate(
+          OfferManager.buildGeoPipeline(key, near, filters, query, window),
+        ),
+      ),
+    );
+    return mergeByNearestDistance([main, additional], skip, limit).map((doc) =>
+      OfferModel.hydrate(doc).toEntity(),
+    );
+  }
+
+  static buildGeoPipeline(key, near, filters, query, window) {
+    return [
+      {
+        $geoNear: {
+          near,
+          key,
+          distanceField: "_dist",
+          maxDistance: filters.radiusMeters,
+          spherical: true,
+          query,
+        },
+      },
+      { $sort: { _dist: 1, publishedAt: -1, id: 1 } },
+      { $limit: window },
+    ];
+  }
+
   // Online offers per company → Map<companyId, count>
   static async countOnlineByCompany(tenantId) {
     const rows = await OfferModel.aggregate([
@@ -220,3 +296,4 @@ class OfferManager {
 }
 
 module.exports = OfferManager;
+module.exports.mergeByNearestDistance = mergeByNearestDistance;
