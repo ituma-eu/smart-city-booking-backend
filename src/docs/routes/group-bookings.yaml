@@ -10,6 +10,12 @@
       `success: false` (same envelope as the other group-booking mutation
       endpoints). A state write that fails at one member restores the members
       written before it.
+
+      Beside the administration (`manageBookings.updateAny`), the assigned
+      user of a bookable (`assignedUserId` of the bookable, a member of the
+      tenant) confirms a group of requests when every bookable of every member is assigned to them.
+      Any other group is not there for them (404), a group they booked
+      themselves included.
     security:
       - bearerAuth: []
     parameters:
@@ -24,9 +30,13 @@
       "401":
         description: Not authenticated
       "403":
-        description: Missing booking management permission
+        description: No member of the tenant
       "404":
-        description: Group booking not found, or a member of it
+        description: >-
+          `group_booking_not_found` - no such group or a member of it missing,
+          or outside the reach of the request: for a member without
+          `manageBookings.updateAny` every group that is not wholly requests
+          for bookables assigned to them
       "409":
         description: >-
           `invalid_transition` - the group is not a request any more, or its
