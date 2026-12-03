@@ -19,7 +19,7 @@ const COMPANY_VERIFIED_SNIPPET = `
     href="{{dashboardUrl}}"
     style="background-color: #003064; color: #ffffff; padding: 12px 24px; border-radius: 6px; text-decoration: none; font-weight: bold; display: inline-block;"
   >
-    Zum Unternehmensdashboard
+    Zu Ihrem Unternehmensbereich
   </a>
 </p>
 `;

@@ -17,14 +17,14 @@ const APPLICATION_RECEIVED_SNIPPET = `
   {{#if offerTitle}}<li><strong>Praktikum:</strong> {{offerTitle}}</li>{{/if}}
 </ul>
 
-<p>Die vollständige Bewerbung finden Sie in Ihrem Dashboard.</p>
+<p>Die vollständige Bewerbung finden Sie in Ihrem Unternehmensbereich.</p>
 
 <p style="text-align: center; margin: 30px 0;">
   <a
     href="{{dashboardUrl}}"
     style="background-color: #003064; color: #ffffff; padding: 12px 24px; border-radius: 6px; text-decoration: none; font-weight: bold; display: inline-block;"
   >
-    Zum Dashboard
+    Zum Unternehmensbereich
   </a>
 </p>
 `;
