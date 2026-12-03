@@ -27,6 +27,14 @@ const branch = (over = {}) => ({
   location: null,
   ...over,
 });
+const branchOffer = (over = {}) =>
+  offer({
+    branchId: "b1",
+    city: "Plön",
+    postalCode: "24306",
+    districtId: "d-ploen",
+    ...over,
+  });
 const offer = (over = {}) => ({
   id: "o1",
   companyId: "c1",
@@ -72,7 +80,7 @@ describe("location backfill", () => {
     const plan = await planBackfill({
       companies: [company({ location: point(10, 54) })],
       branches: [branch({ location: point(10.5, 54.5) })],
-      offers: [offer({ id: "o1" }), offer({ id: "o2", branchId: "b1" })],
+      offers: [offer({ id: "o1" }), branchOffer({ id: "o2" })],
       geocode,
     });
     const byId = Object.fromEntries(plan.updates.map((u) => [u.id, u]));
@@ -146,15 +154,38 @@ describe("location backfill", () => {
       "districtId",
     ]);
     expect(plan.divergences[0]).to.include({ offerId: "o1" });
-    expect(plan.updates).to.have.length(1);
-    expect(plan.updates[0].collection).to.equal("offers");
+    expect(plan.updates).to.deep.equal([]);
+  });
+
+  it("gives a branch offer no position when its branch has none and does not fall back to the head office", async () => {
+    const plan = await planBackfill({
+      companies: [company({ location: point(10, 54) })],
+      branches: [branch()],
+      offers: [offer({ branchId: "b1" })],
+      geocode: async () => null,
+    });
+    expect(plan.updates).to.deep.equal([]);
+    expect(
+      plan.misses.find((m) => m.collection === "offers"),
+    ).to.include({ id: "o1", reason: "no-source" });
+  });
+
+  it("treats a branch of another company as no-source", async () => {
+    const plan = await planBackfill({
+      companies: [company({ location: point(10, 54) })],
+      branches: [branch({ companyId: "other", location: point(10.5, 54.5) })],
+      offers: [offer({ branchId: "b1" })],
+      geocode,
+    });
+    expect(plan.updates).to.deep.equal([]);
+    expect(plan.misses[0]).to.include({ id: "o1", reason: "no-source" });
   });
 
   it("is idempotent: planning on the result of a previous plan yields no updates", async () => {
     const input = {
       companies: [company()],
       branches: [branch()],
-      offers: [offer(), offer({ id: "o2", branchId: "b1" })],
+      offers: [offer(), branchOffer({ id: "o2" })],
     };
     const first = await planBackfill({ ...input, geocode });
     const apply = (list, collection) =>

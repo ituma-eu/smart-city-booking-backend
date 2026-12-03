@@ -43,7 +43,15 @@ function makeGeocode() {
       postalcode: postalCode,
       city,
     }).toString();
-    const res = await fetch(url, { headers: { "User-Agent": USER_AGENT } });
+    let res;
+    try {
+      res = await fetch(url, {
+        headers: { "User-Agent": USER_AGENT },
+        signal: AbortSignal.timeout(15000),
+      });
+    } catch (err) {
+      throw new Error(`Nominatim request failed (${err.name}), stopping`);
+    }
     if (res.status === 403 || res.status === 429) {
       throw new Error(`Nominatim refused the request (HTTP ${res.status}), stopping`);
     }
@@ -54,12 +62,33 @@ function makeGeocode() {
   };
 }
 
+const COLLECTIONS = ["companies", "company_branches", "offers"];
+
+function describeTarget(dbUrl) {
+  try {
+    const u = new URL(dbUrl);
+    return `${u.host}${u.pathname}`;
+  } catch {
+    return "(unparseable DB_URL)";
+  }
+}
+
 async function revert(db, tenantId, file) {
-  const lines = fs.readFileSync(file, "utf8").split("\n").filter(Boolean);
+  const entries = fs
+    .readFileSync(file, "utf8")
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => JSON.parse(line));
+  for (const entry of entries) {
+    if (!COLLECTIONS.includes(entry.collection)) {
+      throw new Error(`Log contains unknown collection "${entry.collection}", aborting before any write`);
+    }
+  }
+  const lines = entries;
   let reverted = 0;
   let skipped = 0;
   for (const line of lines) {
-    const entry = JSON.parse(line);
+    const entry = line;
     const res = await db.collection(entry.collection).updateOne(
       {
         tenantId,
@@ -80,6 +109,13 @@ async function main() {
   if (!args.tenant) throw new Error("--tenant <id> is required");
   if (!process.env.DB_URL) throw new Error("DB_URL is not set");
 
+  if (args.apply && args.revert) throw new Error("--apply and --revert cannot be combined");
+  if (args.apply && !args.log) throw new Error("--apply requires --log <file>");
+  const mode = args.revert ? "REVERT" : args.apply ? "APPLY" : "DRY RUN";
+  console.log(`Target: ${describeTarget(process.env.DB_URL)}, tenant: ${args.tenant}, mode: ${mode}`);
+
+  // Open the log before connecting so a bad path fails before anything is written.
+  const logFd = args.apply ? fs.openSync(args.log, "a") : null;
   await mongoose.connect(process.env.DB_URL);
   const db = mongoose.connection.db;
   try {
@@ -108,23 +144,34 @@ async function main() {
     }
 
     if (!args.apply) return;
+    const order = { companies: 0, company_branches: 1, offers: 2 };
+    const ordered = [...plan.updates].sort((x, y) => order[x.collection] - order[y.collection]);
+    const failedSources = new Set();
+    const skippedOffers = [];
     let written = 0;
-    for (const u of plan.updates) {
+    for (const u of ordered) {
+      if (u.collection === "offers" && failedSources.has(`${u.sourceCollection}:${u.sourceId}`)) {
+        skippedOffers.push(u.id);
+        continue;
+      }
+      // Intent line first (fsynced), so a crash can never leave an unlogged write.
+      fs.writeSync(logFd, JSON.stringify({ collection: u.collection, id: u.id, old: null, new: u.location }) + "\n");
+      fs.fsyncSync(logFd);
       const res = await db
         .collection(u.collection)
         .updateOne({ tenantId: args.tenant, id: u.id, location: null }, { $set: { location: u.location } });
-      if (res.modifiedCount === 1) {
-        written++;
-        if (args.log) {
-          fs.appendFileSync(
-            args.log,
-            JSON.stringify({ collection: u.collection, id: u.id, old: null, new: u.location }) + "\n",
-          );
-        }
-      }
+      if (res.modifiedCount === 1) written++;
+      else failedSources.add(`${u.collection}:${u.id}`);
     }
     console.log(`Applied: ${written} of ${plan.updates.length} update(s) written`);
+    if (skippedOffers.length) {
+      console.log(`Skipped ${skippedOffers.length} offer(s) because their source was not written: ${skippedOffers.join(", ")}`);
+    }
+    if (failedSources.size) {
+      console.log(`Not written (no longer matched location: null): ${[...failedSources].join(", ")}`);
+    }
   } finally {
+    if (logFd !== null) fs.closeSync(logFd);
     await mongoose.disconnect();
   }
 }

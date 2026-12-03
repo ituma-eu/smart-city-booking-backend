@@ -58,19 +58,27 @@ async function planBackfill({ companies, branches, offers, geocode }) {
     // office (branchId "") the company position. A branch without a position
     // is never replaced by the head office, that would put the pin in the
     // wrong place.
-    const source = o.branchId ? branchById.get(o.branchId) : companyById.get(o.companyId);
+    const source = o.branchId
+      ? branchById.get(o.branchId)
+      : companyById.get(o.companyId);
     const sourceKey = o.branchId
       ? `company_branches:${o.branchId}`
       : `companies:${o.companyId}`;
-    const location = source && known.get(sourceKey);
+    const location =
+      source && source.companyId !== undefined && o.branchId && source.companyId !== o.companyId
+        ? null
+        : source && known.get(sourceKey);
     if (!location) {
       misses.push({ collection: "offers", id: o.id, name: o.title || o.name || "", reason: "no-source" });
       continue;
     }
-    updates.push({ collection: "offers", id: o.id, location });
 
+    // An offer whose address differs from its source is only reported, never
+    // positioned: somebody has to decide which of the two is right.
+    let divergent = false;
     for (const field of ["city", "postalCode", "districtId"]) {
       if (filled(o[field]) && filled(source[field]) && norm(o[field]) !== norm(source[field])) {
+        divergent = true;
         divergences.push({
           offerId: o.id,
           field,
@@ -79,6 +87,14 @@ async function planBackfill({ companies, branches, offers, geocode }) {
         });
       }
     }
+    if (divergent) continue;
+    updates.push({
+      collection: "offers",
+      id: o.id,
+      location,
+      sourceCollection: o.branchId ? "company_branches" : "companies",
+      sourceId: o.branchId || o.companyId,
+    });
   }
 
   return { updates, misses, divergences };
