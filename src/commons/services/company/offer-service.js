@@ -140,6 +140,9 @@ async function validateOfferPayload(tenantId, companyId, payload) {
     throw { message: "Industry is required", status: 400 };
   }
   await assertTaxonomyRef(tenantId, industryId, "industry", "Branche");
+  if (!internshipTypeId) {
+    throw { message: "Internship type is required", status: 400 };
+  }
   await assertTaxonomyRef(
     tenantId,
     internshipTypeId,

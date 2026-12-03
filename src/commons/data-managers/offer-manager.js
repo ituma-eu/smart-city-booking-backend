@@ -105,6 +105,9 @@ class OfferManager {
     if (filters.q) {
       query.title = { $regex: escapeRegex(filters.q), $options: "i" };
     }
+    if (filters.missingType === true) {
+      query.internshipTypeId = { $in: ["", null] };
+    }
     // opt-in pagination: with `limit` → page + total, else the full list
     if (Number.isFinite(filters.limit) && filters.limit > 0) {
       const total = await OfferModel.countDocuments(query);

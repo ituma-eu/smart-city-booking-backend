@@ -174,6 +174,23 @@ describe("OfferService", () => {
           OfferService.createOffer("kg", "c1", basePayload({ industryId: "" })),
         400,
       ));
+    it("createOffer rejects a payload without internship type", async () => {
+      let error;
+      try {
+        await OfferService.createOffer(
+          "kg",
+          "c1",
+          basePayload({ internshipTypeId: "" }),
+        );
+      } catch (e) {
+        error = e;
+      }
+      expect(error).to.deep.include({
+        message: "Internship type is required",
+        status: 400,
+      });
+      expect(OfferManager.storeOffer.called).to.equal(false);
+    });
     it("rejects when no contact channel is chosen (400)", () =>
       expectStatus(
         () =>
@@ -494,6 +511,54 @@ describe("OfferService", () => {
       ...over,
     });
 
+    it("updateOffer rejects a payload without internship type", async () => {
+      OfferManager.getOffer.resolves(existingOffer());
+      let error;
+      try {
+        await OfferService.updateOffer(
+          "kg",
+          "c1",
+          "o1",
+          basePayload({ internshipTypeId: "" }),
+        );
+      } catch (e) {
+        error = e;
+      }
+      expect(error).to.deep.include({
+        message: "Internship type is required",
+        status: 400,
+      });
+      expect(OfferManager.storeOffer.called).to.equal(false);
+    });
+
+    it("approveOffer, rejectOffer, deactivateOffer, reactivateOffer and archiveOffer still work for an offer without internship type", async () => {
+      const noType = (status) => ({
+        id: "o1",
+        companyId: "c1",
+        status,
+        internshipTypeId: "",
+      });
+      OfferManager.getOffer.resolves(noType("In Prüfung"));
+      expect((await OfferService.approveOffer("kg", "o1")).status).to.equal(
+        "Online",
+      );
+      expect(
+        (await OfferService.rejectOffer("kg", "o1", "Mehr Details")).status,
+      ).to.equal("Entwurf");
+      OfferManager.getOffer.resolves(noType("Online"));
+      expect((await OfferService.deactivateOffer("kg", "o1")).status).to.equal(
+        "Archiv",
+      );
+      expect(
+        (await OfferService.archiveOffer("kg", "c1", "o1")).status,
+      ).to.equal("Archiv");
+      OfferManager.getOffer.resolves(noType("Archiv"));
+      expect((await OfferService.reactivateOffer("kg", "o1")).status).to.equal(
+        "Online",
+      );
+      expect(OfferManager.storeOffer.callCount).to.equal(5);
+    });
+
     it("preserves status/publishedAt/reviewNote when the payload omits status (no silent unpublish)", async () => {
       OfferManager.getOffer.resolves(existingOffer());
       const dto = await OfferService.updateOffer(
@@ -753,6 +818,59 @@ describe("OfferService", () => {
       const s = await OfferService.getCompanyStats("kg", "c1");
       expect(s.total).to.equal(3);
     });
+  });
+});
+
+describe("OfferManager — listForModeration missingType", () => {
+  let captured;
+  let OfferManager3;
+
+  beforeEach(() => {
+    captured = { queries: [] };
+    const FakeModel = {
+      countDocuments: async (query) => {
+        captured.countQuery = query;
+        return 0;
+      },
+      find(query) {
+        captured.query = query;
+        const chain = {
+          sort: () => chain,
+          limit: () => chain,
+          skip: () => chain,
+          then: (resolve) => resolve([]),
+        };
+        return chain;
+      },
+    };
+    mock("../../src/commons/data-managers/models/offerModel", FakeModel);
+    OfferManager3 = mock.reRequire(
+      "../../src/commons/data-managers/offer-manager",
+    );
+  });
+
+  afterEach(() => {
+    mock.stopAll();
+  });
+
+  it("listForModeration with missingType only matches offers whose internshipTypeId is empty", async () => {
+    await OfferManager3.listForModeration("kg", {
+      status: "Online",
+      missingType: true,
+      limit: 10,
+    });
+    expect(captured.query.status).to.equal("Online");
+    expect(captured.query.internshipTypeId).to.deep.equal({ $in: ["", null] });
+    expect(captured.countQuery.internshipTypeId).to.deep.equal({
+      $in: ["", null],
+    });
+    expect(captured.countQuery.status).to.equal("Online");
+  });
+
+  it("listForModeration without missingType leaves internshipTypeId unfiltered", async () => {
+    await OfferManager3.listForModeration("kg", { limit: 10 });
+    expect(captured.query).to.not.have.property("internshipTypeId");
+    expect(captured.countQuery).to.not.have.property("internshipTypeId");
   });
 });
 

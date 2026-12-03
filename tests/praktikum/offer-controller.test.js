@@ -255,6 +255,26 @@ describe("OfferController", () => {
       expect(full.sort).to.equal(undefined);
     });
 
+    it("listModeration passes missingType=true from the query string and ignores other values", async () => {
+      await OfferController.listModeration(
+        req({ query: { missingType: "true" } }),
+        res(),
+      );
+      expect(
+        OfferService.listForModeration.firstCall.args[1].missingType,
+      ).to.equal(true);
+
+      for (const value of ["false", "1", "TRUE", undefined]) {
+        await OfferController.listModeration(
+          req({ query: { missingType: value } }),
+          res(),
+        );
+        expect(
+          OfferService.listForModeration.lastCall.args[1].missingType,
+        ).to.equal(false);
+      }
+    });
+
     it("approveOffer -> 403 for a non-admin, 200 for an admin", async () => {
       CompanyController.isTenantAdmin.resolves(false);
       const r1 = res();

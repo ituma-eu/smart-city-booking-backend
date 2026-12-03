@@ -425,6 +425,7 @@ class OfferController {
         status: str(request.query.status),
         industryId: str(request.query.industryId),
         q: str(request.query.q),
+        missingType: request.query.missingType === "true",
       };
       // Opt-in pagination: with `limit` the response is { items, total }.
       const limit = parseInt(request.query.limit, 10);
