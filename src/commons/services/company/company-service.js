@@ -126,11 +126,15 @@ async function propagateLocationSnapshot(
   // The company/branch is already stored: a failing copy must not fail the
   // request (and skip its audit entry), so it is only logged.
   try {
-    await OfferManager.updateLocationSnapshots(
+    const modified = await OfferManager.updateLocationSnapshots(
       tenantId,
       companyId,
       branchId,
       toLocationSnapshot(after),
+    );
+    logger.info(
+      { tenantId, companyId, branchId, modified },
+      "Updated the location snapshots of offers",
     );
   } catch (error) {
     logger.error(
@@ -1113,7 +1117,7 @@ class CompanyService {
     if (offerCount > 0) {
       throw {
         message:
-          "Branch still has internships assigned; reassign or remove them first",
+          "Branch still has internships assigned (as main or additional location); reassign or remove them first",
         status: 409,
       };
     }

@@ -375,6 +375,21 @@ describe("CompanyService — branches", () => {
       expect(CompanyBranchManager.removeBranch.called).to.equal(false);
     });
 
+    it("removeCompanyBranch is rejected with 409 while an offer uses the branch as additional location", async () => {
+      CompanyBranchManager.getBranch.resolves(existingBranch());
+      // countByBranch counts main and additional usages together
+      OfferManager.countByBranch.resolves(1);
+      await expectStatus(
+        () => CompanyService.removeCompanyBranch("kielregion", "c1", "b1"),
+        409,
+        "additional location",
+      );
+      expect(
+        OfferManager.countByBranch.calledOnceWith("kielregion", "c1", "b1"),
+      ).to.equal(true);
+      expect(CompanyBranchManager.removeBranch.called).to.equal(false);
+    });
+
     it("throws 409 when a member is scoped to this branch", async () => {
       CompanyBranchManager.getBranch.resolves(existingBranch());
       CompanyMemberManager.getMembersByCompany.resolves([

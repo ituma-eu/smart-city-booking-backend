@@ -95,11 +95,18 @@ class OfferManager {
   }
 
   static async countByBranch(tenantId, companyId, branchId) {
-    return OfferModel.countDocuments({ tenantId, companyId, branchId });
+    // main location or one of the additional locations
+    return OfferModel.countDocuments({
+      tenantId,
+      companyId,
+      $or: [{ branchId }, { "additionalLocations.branchId": branchId }],
+    });
   }
 
   // Rewrites the stored location copy on all offers of one location
-  // (branchId "" = head office). Returns the number of modified offers.
+  // (branchId "" = head office), in the main location and in additional
+  // locations. Returns the number of modified offers (main + additional;
+  // an offer using the site twice counts twice).
   static async updateLocationSnapshots(
     tenantId,
     companyId,
@@ -117,7 +124,21 @@ class OfferManager {
       },
       { $set: { city, postalCode, districtId, location } },
     );
-    return result.modifiedCount;
+    // Only offers that already hold an entry for this site match; offers
+    // without the field are not touched. Only elements of this site change.
+    const additional = await OfferModel.updateMany(
+      { tenantId, companyId, "additionalLocations.branchId": branchId },
+      {
+        $set: {
+          "additionalLocations.$[l].city": city,
+          "additionalLocations.$[l].postalCode": postalCode,
+          "additionalLocations.$[l].districtId": districtId,
+          "additionalLocations.$[l].location": location,
+        },
+      },
+      { arrayFilters: [{ "l.branchId": branchId }] },
+    );
+    return result.modifiedCount + additional.modifiedCount;
   }
 
   static async listForModeration(tenantId, filters = {}) {

@@ -1584,7 +1584,8 @@ describe("OfferManager — updateLocationSnapshots filter", () => {
     captured = {};
     mock("../../src/commons/data-managers/models/offerModel", {
       updateMany: async (filter) => {
-        captured.filter = filter;
+        // keep the first call: the main-location update
+        captured.filter = captured.filter || filter;
         return { modifiedCount: 2 };
       },
     });
@@ -1614,6 +1615,96 @@ describe("OfferManager — updateLocationSnapshots filter", () => {
   it("matches a real branch id exactly", async () => {
     await Manager.updateLocationSnapshots("kg", "c1", "b1", snapshot);
     expect(captured.filter.branchId).to.equal("b1");
+  });
+});
+
+describe("OfferManager — additional location sync and branch count", () => {
+  let calls;
+  let Manager;
+
+  beforeEach(() => {
+    calls = [];
+    mock("../../src/commons/data-managers/models/offerModel", {
+      updateMany: async (filter, update, options) => {
+        calls.push({ filter, update, options });
+        return { modifiedCount: calls.length === 1 ? 2 : 3 };
+      },
+      countDocuments: async (filter) => {
+        calls.push({ filter });
+        return 4;
+      },
+    });
+    Manager = mock.reRequire("../../src/commons/data-managers/offer-manager");
+  });
+
+  afterEach(() => {
+    mock.stopAll();
+  });
+
+  const snapshot = {
+    city: "Kiel",
+    postalCode: "24103",
+    districtId: "d1",
+    location: { type: "Point", coordinates: [10, 54] },
+  };
+
+  it("updateLocationSnapshots also updates matching entries in additionalLocations and no other entries", async () => {
+    const total = await Manager.updateLocationSnapshots(
+      "kg",
+      "c1",
+      "b1",
+      snapshot,
+    );
+    expect(total).to.equal(5);
+    expect(calls).to.have.length(2);
+    // main location update is unchanged
+    expect(calls[0].filter).to.deep.equal({
+      tenantId: "kg",
+      companyId: "c1",
+      branchId: "b1",
+    });
+    expect(calls[0].update).to.deep.equal({
+      $set: {
+        city: "Kiel",
+        postalCode: "24103",
+        districtId: "d1",
+        location: snapshot.location,
+      },
+    });
+    expect(calls[0].options).to.equal(undefined);
+    // additional locations: scoped, only elements of this site, no main fields
+    expect(calls[1].filter).to.deep.equal({
+      tenantId: "kg",
+      companyId: "c1",
+      "additionalLocations.branchId": "b1",
+    });
+    expect(calls[1].update).to.deep.equal({
+      $set: {
+        "additionalLocations.$[l].city": "Kiel",
+        "additionalLocations.$[l].postalCode": "24103",
+        "additionalLocations.$[l].districtId": "d1",
+        "additionalLocations.$[l].location": snapshot.location,
+      },
+    });
+    expect(calls[1].options).to.deep.equal({
+      arrayFilters: [{ "l.branchId": "b1" }],
+    });
+  });
+
+  it("updates head-office entries of additionalLocations by their empty branchId", async () => {
+    await Manager.updateLocationSnapshots("kg", "c1", "", snapshot);
+    expect(calls[1].filter["additionalLocations.branchId"]).to.equal("");
+    expect(calls[1].options.arrayFilters).to.deep.equal([{ "l.branchId": "" }]);
+  });
+
+  it("countByBranch counts offers that use the branch as additional location", async () => {
+    const count = await Manager.countByBranch("kg", "c1", "b1");
+    expect(count).to.equal(4);
+    expect(calls[0].filter).to.deep.equal({
+      tenantId: "kg",
+      companyId: "c1",
+      $or: [{ branchId: "b1" }, { "additionalLocations.branchId": "b1" }],
+    });
   });
 });
 
