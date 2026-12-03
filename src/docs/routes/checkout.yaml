@@ -1005,6 +1005,7 @@ components:
             - checkout.bookable_unavailable
             - checkout.parent_unavailable
             - checkout.child_unavailable
+            - checkout.attachment_required
             - checkout.outside_opening_hours
             - checkout.duration_too_short
             - checkout.duration_too_long
@@ -1015,6 +1016,7 @@ components:
             - checkout.max_booking_date_exceeded
             - checkout.time_in_past
             - checkout.insufficient_lead_time
+            - checkout.outside_validity_period
             - checkout.event_in_past
             - checkout.event_full
             - checkout.event_not_found
