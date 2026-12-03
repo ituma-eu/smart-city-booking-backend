@@ -3,15 +3,26 @@
 // and offers from their existing street addresses. Never overwrites a value:
 // writes are guarded by `location: null`.
 //
-// node scripts/backfill-locations.js --tenant <id> [--apply] [--log <file>] [--revert <file>]
-// Reads DB_URL from the environment. Dry run unless --apply is given.
+// Dry run (default), writes the reviewable plan:
+//   node scripts/backfill-locations.js --tenant <id> [--plan-out <file>] [--contact <email-or-url>]
+// Apply exactly that plan (no geocoding):
+//   node scripts/backfill-locations.js --tenant <id> --apply --plan <file> --log <new file>
+// Undo a run:
+//   node scripts/backfill-locations.js --tenant <id> --revert <log file>
+// Reads DB_URL from the environment.
 
 const fs = require("fs");
 const mongoose = require("mongoose");
-const { planBackfill, revertEntriesFromLog, describeTarget } = require("./lib/location-backfill");
+const {
+  planBackfill,
+  revertEntriesFromLog,
+  describeTarget,
+  writeFilter,
+  serializePlan,
+  parsePlan,
+} = require("./lib/location-backfill");
 
 const NOMINATIM = "https://nominatim.openstreetmap.org/search";
-const USER_AGENT = "praktikumsboerse-backfill";
 const MIN_INTERVAL_MS = 1100;
 
 function parseArgs(argv) {
@@ -21,6 +32,9 @@ function parseArgs(argv) {
     else if (argv[i] === "--tenant") args.tenant = argv[++i];
     else if (argv[i] === "--log") args.log = argv[++i];
     else if (argv[i] === "--revert") args.revert = argv[++i];
+    else if (argv[i] === "--plan") args.plan = argv[++i];
+    else if (argv[i] === "--plan-out") args.planOut = argv[++i];
+    else if (argv[i] === "--contact") args.contact = argv[++i];
     else throw new Error(`Unknown argument: ${argv[i]}`);
   }
   return args;
@@ -28,7 +42,10 @@ function parseArgs(argv) {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-function makeGeocode() {
+function makeGeocode(contact) {
+  const userAgent = contact
+    ? `praktikumsboerse-backfill (${contact})`
+    : "praktikumsboerse-backfill";
   let last = 0;
   return async ({ street, postalCode, city }) => {
     const wait = last + MIN_INTERVAL_MS - Date.now();
@@ -37,6 +54,7 @@ function makeGeocode() {
     const url = new URL(NOMINATIM);
     url.search = new URLSearchParams({
       format: "jsonv2",
+      addressdetails: "1",
       limit: "1",
       countrycodes: "de",
       street,
@@ -46,27 +64,38 @@ function makeGeocode() {
     let res;
     try {
       res = await fetch(url, {
-        headers: { "User-Agent": USER_AGENT },
+        headers: { "User-Agent": userAgent },
         signal: AbortSignal.timeout(15000),
       });
     } catch (err) {
-      throw new Error(`Nominatim request failed (${err.name}), stopping`);
+      throw new Error(
+        `Nominatim request failed (${err.name}${err.cause && err.cause.code ? `, ${err.cause.code}` : ""}) for "${street}, ${postalCode} ${city}", stopping`,
+      );
     }
     if (res.status === 403 || res.status === 429) {
-      throw new Error(`Nominatim refused the request (HTTP ${res.status}), stopping`);
+      throw new Error(
+        `Nominatim refused the request (HTTP ${res.status}), stopping`,
+      );
     }
     if (!res.ok) throw new Error(`Nominatim HTTP ${res.status}`);
     const hits = await res.json();
     if (!Array.isArray(hits) || hits.length === 0) return null;
-    return { lat: Number(hits[0].lat), lng: Number(hits[0].lon) };
+    return {
+      lat: Number(hits[0].lat),
+      lng: Number(hits[0].lon),
+      displayName: hits[0].display_name || "",
+      postcode: hits[0].address && hits[0].address.postcode,
+    };
   };
 }
 
 async function revert(db, tenantId, file) {
   // Parses and validates the whole log before the first write.
-  const entries = revertEntriesFromLog(fs.readFileSync(file, "utf8").split("\n"));
-  let reverted = 0;
-  let skipped = 0;
+  const entries = revertEntriesFromLog(
+    fs.readFileSync(file, "utf8").split("\n"),
+  );
+  const reverted = [];
+  const skipped = [];
   for (const entry of entries) {
     const res = await db.collection(entry.collection).updateOne(
       {
@@ -77,85 +106,184 @@ async function revert(db, tenantId, file) {
       },
       { $set: { location: null } },
     );
-    if (res.modifiedCount === 1) reverted++;
-    else skipped++;
+    (res.modifiedCount === 1 ? reverted : skipped).push(
+      `${entry.collection}:${entry.id}`,
+    );
   }
-  console.log(`Revert: ${reverted} reset, ${skipped} skipped (value changed or missing)`);
+  console.log(
+    `Revert: ${reverted.length} reset, ${skipped.length} skipped (value changed or missing)`,
+  );
+  console.log(`Reset ids: ${reverted.join(", ") || "-"}`);
+  console.log(`Skipped ids: ${skipped.join(", ") || "-"}`);
+}
+
+const addr = (a) => `${a.street}, ${a.postalCode} ${a.city}`;
+
+function printPlan(plan) {
+  const count = (list, c) => list.filter((x) => x.collection === c).length;
+  for (const c of ["companies", "company_branches", "offers"]) {
+    console.log(
+      `  ${c}: ${count(plan.updates, c)} update(s), ${count(plan.misses, c)} miss(es)`,
+    );
+  }
+  console.log(`  divergences: ${plan.divergences.length}`);
+  for (const u of plan.updates) {
+    const what =
+      u.collection === "offers"
+        ? `"${u.name}" (inherits from ${u.sourceCollection} "${u.sourceName}")`
+        : `"${u.name}"`;
+    const hit = u.displayName ? `; hit: ${u.displayName}` : "";
+    console.log(
+      `  ${u.collection} ${u.id} ${what}: ${addr(u.address)}${hit} -> [${u.location.coordinates.join(", ")}]`,
+    );
+  }
+  for (const m of plan.misses) {
+    const where = m.address ? ` ${addr(m.address)}` : "";
+    const hit = m.displayName ? `; hit: ${m.displayName}` : "";
+    console.log(
+      `  MISS ${m.collection} ${m.id} "${m.name}":${where} ${m.reason}${hit}`,
+    );
+  }
+  for (const d of plan.divergences) {
+    console.log(
+      `  DIVERGENCE offer ${d.offerId} "${d.title}" ${d.field}: "${d.offerValue}" vs "${d.sourceValue}" (source "${d.sourceName}", ${addr(d.address)})`,
+    );
+  }
+}
+
+const nonEmptyFile = (f) => fs.existsSync(f) && fs.statSync(f).size > 0;
+
+async function applyPlan(db, tenant, plan, logFd) {
+  const order = { companies: 0, company_branches: 1, offers: 2 };
+  const ordered = [...plan.updates].sort(
+    (x, y) => order[x.collection] - order[y.collection],
+  );
+  const failedSources = new Set();
+  const skippedOffers = [];
+  let written = 0;
+  for (const u of ordered) {
+    if (
+      u.collection === "offers" &&
+      failedSources.has(`${u.sourceCollection}:${u.sourceId}`)
+    ) {
+      skippedOffers.push(u.id);
+      continue;
+    }
+    // Intent line first (fsynced), so a crash can never leave an unlogged write.
+    fs.writeSync(
+      logFd,
+      JSON.stringify({
+        collection: u.collection,
+        id: u.id,
+        old: null,
+        new: u.location,
+      }) + "\n",
+    );
+    fs.fsyncSync(logFd);
+    const res = await db
+      .collection(u.collection)
+      .updateOne(writeFilter(tenant, u), { $set: { location: u.location } });
+    if (res.modifiedCount === 1) written++;
+    else {
+      failedSources.add(`${u.collection}:${u.id}`);
+      // Marks the intent line as not applied so --revert never touches it.
+      fs.writeSync(
+        logFd,
+        JSON.stringify({
+          collection: u.collection,
+          id: u.id,
+          status: "not-applied",
+        }) + "\n",
+      );
+      fs.fsyncSync(logFd);
+    }
+  }
+  console.log(
+    `Applied: ${written} of ${plan.updates.length} update(s) written`,
+  );
+  if (skippedOffers.length) {
+    console.log(
+      `Offers skipped because their source was not written (${skippedOffers.length}): ${skippedOffers.join(", ")}`,
+    );
+  }
+  if (failedSources.size) {
+    console.log(
+      `Sources whose write changed nothing (changed since planning, or no longer null) (${failedSources.size}): ${[...failedSources].join(", ")}`,
+    );
+  }
 }
 
 async function main() {
   const args = parseArgs(process.argv.slice(2));
   if (!args.tenant) throw new Error("--tenant <id> is required");
   if (!process.env.DB_URL) throw new Error("DB_URL is not set");
-
-  if (args.apply && args.revert) throw new Error("--apply and --revert cannot be combined");
+  if (args.apply && args.revert)
+    throw new Error("--apply and --revert cannot be combined");
+  if (args.apply && !args.plan)
+    throw new Error(
+      "--apply requires --plan <file> (create it with a dry run and --plan-out)",
+    );
   if (args.apply && !args.log) throw new Error("--apply requires --log <file>");
-  const mode = args.revert ? "REVERT" : args.apply ? "APPLY" : "DRY RUN";
-  console.log(`Target: ${describeTarget(process.env.DB_URL)}, tenant: ${args.tenant}, mode: ${mode}`);
-
-  // Open the log before connecting so a bad path fails before anything is written.
-  if (args.apply && fs.existsSync(args.log) && fs.statSync(args.log).size > 0) {
+  if (args.apply && args.planOut)
+    throw new Error("--plan-out belongs to the dry run, not to --apply");
+  if (!args.apply && args.plan)
+    throw new Error("--plan is only used with --apply");
+  if (args.planOut && nonEmptyFile(args.planOut)) {
+    throw new Error("--plan-out file already exists, choose a new file");
+  }
+  if (args.apply && nonEmptyFile(args.log)) {
     throw new Error("--log file already exists, choose a new file per run");
+  }
+  const mode = args.revert ? "REVERT" : args.apply ? "APPLY" : "DRY RUN";
+  const target = describeTarget(process.env.DB_URL);
+  console.log(`Target: ${target}, tenant: ${args.tenant}, mode: ${mode}`);
+
+  // Validate the plan before connecting; open the log so a bad path fails before any write.
+  let approved = null;
+  if (args.apply) {
+    approved = parsePlan(fs.readFileSync(args.plan, "utf8"), args.tenant);
+    if (approved.target !== target) {
+      throw new Error(
+        `Plan was made for ${approved.target}, but DB_URL points to ${target}`,
+      );
+    }
+    console.log(
+      `Plan from ${approved.createdAt}: ${approved.updates.length} update(s)`,
+    );
   }
   const logFd = args.apply ? fs.openSync(args.log, "a") : null;
   await mongoose.connect(process.env.DB_URL);
   const db = mongoose.connection.db;
   try {
     if (args.revert) return await revert(db, args.tenant, args.revert);
+    if (args.apply) return await applyPlan(db, args.tenant, approved, logFd);
 
-    const load = (name) => db.collection(name).find({ tenantId: args.tenant }).toArray();
+    const load = (name) =>
+      db.collection(name).find({ tenantId: args.tenant }).toArray();
     const [companies, branches, offers] = await Promise.all([
       load("companies"),
       load("company_branches"),
       load("offers"),
     ]);
-    const plan = await planBackfill({ companies, branches, offers, geocode: makeGeocode() });
-
-    const count = (list, c) => list.filter((x) => x.collection === c).length;
-    console.log(`Mode: ${args.apply ? "APPLY" : "dry run"}, tenant ${args.tenant}`);
-    for (const c of ["companies", "company_branches", "offers"]) {
-      console.log(`  ${c}: ${count(plan.updates, c)} update(s), ${count(plan.misses, c)} miss(es)`);
-    }
-    console.log(`  divergences: ${plan.divergences.length}`);
-    for (const u of plan.updates) {
-      console.log(`  ${u.collection} ${u.id} -> [${u.location.coordinates.join(", ")}]`);
-    }
-    for (const m of plan.misses) console.log(`  MISS ${m.collection} ${m.id} "${m.name}": ${m.reason}`);
-    for (const d of plan.divergences) {
-      console.log(`  DIVERGENCE offer ${d.offerId} ${d.field}: "${d.offerValue}" vs "${d.sourceValue}"`);
-    }
-
-    if (!args.apply) return;
-    const order = { companies: 0, company_branches: 1, offers: 2 };
-    const ordered = [...plan.updates].sort((x, y) => order[x.collection] - order[y.collection]);
-    const failedSources = new Set();
-    const skippedOffers = [];
-    let written = 0;
-    for (const u of ordered) {
-      if (u.collection === "offers" && failedSources.has(`${u.sourceCollection}:${u.sourceId}`)) {
-        skippedOffers.push(u.id);
-        continue;
-      }
-      // Intent line first (fsynced), so a crash can never leave an unlogged write.
-      fs.writeSync(logFd, JSON.stringify({ collection: u.collection, id: u.id, old: null, new: u.location }) + "\n");
-      fs.fsyncSync(logFd);
-      const res = await db
-        .collection(u.collection)
-        .updateOne({ tenantId: args.tenant, id: u.id, location: null }, { $set: { location: u.location } });
-      if (res.modifiedCount === 1) written++;
-      else {
-        failedSources.add(`${u.collection}:${u.id}`);
-        // Marks the intent line as not applied so --revert never touches it.
-        fs.writeSync(logFd, JSON.stringify({ collection: u.collection, id: u.id, status: "not-applied" }) + "\n");
-        fs.fsyncSync(logFd);
-      }
-    }
-    console.log(`Applied: ${written} of ${plan.updates.length} update(s) written`);
-    if (skippedOffers.length) {
-      console.log(`Offers skipped because their source was not written (${skippedOffers.length}): ${skippedOffers.join(", ")}`);
-    }
-    if (failedSources.size) {
-      console.log(`Sources whose write changed nothing (location no longer null) (${failedSources.size}): ${[...failedSources].join(", ")}`);
+    const plan = await planBackfill({
+      companies,
+      branches,
+      offers,
+      geocode: makeGeocode(args.contact),
+    });
+    printPlan(plan);
+    if (args.planOut) {
+      fs.writeFileSync(
+        args.planOut,
+        serializePlan({
+          tenant: args.tenant,
+          target,
+          createdAt: new Date().toISOString(),
+          plan,
+        }),
+        { flag: "wx" },
+      );
+      console.log(`Plan written to ${args.planOut}`);
     }
   } finally {
     if (logFd !== null) fs.closeSync(logFd);

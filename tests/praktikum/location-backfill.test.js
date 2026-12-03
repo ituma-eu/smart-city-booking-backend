@@ -4,6 +4,9 @@ const {
   inRegion,
   revertEntriesFromLog,
   describeTarget,
+  writeFilter,
+  serializePlan,
+  parsePlan,
 } = require("../../scripts/lib/location-backfill");
 
 const point = (lng, lat) => ({ type: "Point", coordinates: [lng, lat] });
@@ -167,9 +170,10 @@ describe("location backfill", () => {
       geocode: async () => null,
     });
     expect(plan.updates).to.deep.equal([]);
-    expect(
-      plan.misses.find((m) => m.collection === "offers"),
-    ).to.include({ id: "o1", reason: "no-source" });
+    expect(plan.misses.find((m) => m.collection === "offers")).to.include({
+      id: "o1",
+      reason: "no-source",
+    });
   });
 
   it("treats a branch of another company as no-source", async () => {
@@ -216,10 +220,17 @@ describe("location backfill", () => {
 
   describe("revertEntriesFromLog", () => {
     const line = (o) => JSON.stringify(o);
-    const applied = { collection: "offers", id: "o1", old: null, new: point(10, 54) };
+    const applied = {
+      collection: "offers",
+      id: "o1",
+      old: null,
+      new: point(10, 54),
+    };
 
     it("returns applied entries", () => {
-      expect(revertEntriesFromLog([line(applied), ""])).to.deep.equal([applied]);
+      expect(revertEntriesFromLog([line(applied), ""])).to.deep.equal([
+        applied,
+      ]);
     });
     it("skips entries marked not-applied", () => {
       const out = revertEntriesFromLog([
@@ -230,13 +241,29 @@ describe("location backfill", () => {
       expect(out.map((e) => e.id)).to.deep.equal(["o2"]);
     });
     it("throws on unknown collection", () => {
-      expect(() => revertEntriesFromLog([line({ ...applied, collection: "users" })])).to.throw();
+      expect(() =>
+        revertEntriesFromLog([line({ ...applied, collection: "users" })]),
+      ).to.throw();
     });
     it("throws when new is not a valid Point", () => {
-      expect(() => revertEntriesFromLog([line({ ...applied, new: null })])).to.throw();
-      expect(() => revertEntriesFromLog([line({ ...applied, new: { type: "Point", coordinates: [1] } })])).to.throw();
-      expect(() => revertEntriesFromLog([line({ ...applied, new: { type: "Point", coordinates: ["1", "2"] } })])).to.throw();
-      expect(() => revertEntriesFromLog([line({ ...applied, new: { type: "Line", coordinates: [1, 2] } })])).to.throw();
+      expect(() =>
+        revertEntriesFromLog([line({ ...applied, new: null })]),
+      ).to.throw();
+      expect(() =>
+        revertEntriesFromLog([
+          line({ ...applied, new: { type: "Point", coordinates: [1] } }),
+        ]),
+      ).to.throw();
+      expect(() =>
+        revertEntriesFromLog([
+          line({ ...applied, new: { type: "Point", coordinates: ["1", "2"] } }),
+        ]),
+      ).to.throw();
+      expect(() =>
+        revertEntriesFromLog([
+          line({ ...applied, new: { type: "Line", coordinates: [1, 2] } }),
+        ]),
+      ).to.throw();
     });
     it("throws on malformed JSON", () => {
       expect(() => revertEntriesFromLog(["{nope"])).to.throw();
@@ -245,13 +272,21 @@ describe("location backfill", () => {
 
   describe("describeTarget", () => {
     it("handles a single host", () => {
-      expect(describeTarget("mongodb://127.0.0.1:27018/booking-manager")).to.equal("127.0.0.1:27018/booking-manager");
+      expect(
+        describeTarget("mongodb://127.0.0.1:27018/booking-manager"),
+      ).to.equal("127.0.0.1:27018/booking-manager");
     });
     it("handles mongodb+srv", () => {
-      expect(describeTarget("mongodb+srv://u:p@cluster0.example.net/db?retryWrites=true")).to.equal("cluster0.example.net/db");
+      expect(
+        describeTarget(
+          "mongodb+srv://u:p@cluster0.example.net/db?retryWrites=true",
+        ),
+      ).to.equal("cluster0.example.net/db");
     });
     it("handles multiple hosts and drops the query", () => {
-      expect(describeTarget("mongodb://u:p@h1:27017,h2:27017/db?replicaSet=rs0")).to.equal("h1:27017,h2:27017/db");
+      expect(
+        describeTarget("mongodb://u:p@h1:27017,h2:27017/db?replicaSet=rs0"),
+      ).to.equal("h1:27017,h2:27017/db");
     });
     it("never prints credentials, even with @ in the password", () => {
       const out = describeTarget("mongodb://user:pa@ss@host:27017/db");
@@ -259,15 +294,144 @@ describe("location backfill", () => {
     });
     it("never leaks password fragments after a raw ? in the password", () => {
       expect(describeTarget("mongodb://user:p?ss@host/db")).to.equal("host/db");
-      expect(describeTarget("mongodb://user:secret?x@h1,h2/db")).to.equal("h1,h2/db");
+      expect(describeTarget("mongodb://user:secret?x@h1,h2/db")).to.equal(
+        "h1,h2/db",
+      );
     });
     it("handles no credentials", () => {
       expect(describeTarget("mongodb://host/db")).to.equal("host/db");
     });
     it("returns a placeholder for garbage without echoing it", () => {
-      expect(describeTarget("secret:pw@@nonsense")).to.equal("(unparseable DB_URL)");
+      expect(describeTarget("secret:pw@@nonsense")).to.equal(
+        "(unparseable DB_URL)",
+      );
       expect(describeTarget(undefined)).to.equal("(unparseable DB_URL)");
-      expect(describeTarget("mongodb://user:pw@/ db")).to.equal("(unparseable DB_URL)");
+      expect(describeTarget("mongodb://user:pw@/ db")).to.equal(
+        "(unparseable DB_URL)",
+      );
+    });
+  });
+
+  describe("postcode check", () => {
+    it("reports a hit with a different postcode as postcode-mismatch", async () => {
+      const plan = await planBackfill({
+        companies: [company()],
+        branches: [],
+        offers: [],
+        geocode: async () => ({
+          lat: 54.3,
+          lng: 10.1,
+          displayName: "Elsewhere",
+          postcode: "24999",
+        }),
+      });
+      expect(plan.updates).to.deep.equal([]);
+      expect(plan.misses[0]).to.include({
+        id: "c1",
+        reason: "postcode-mismatch",
+        displayName: "Elsewhere",
+      });
+      expect(plan.misses[0].address.street).to.equal("Hafenstr. 1");
+    });
+    it("accepts a hit with the same postcode and keeps the display name", async () => {
+      const plan = await planBackfill({
+        companies: [company()],
+        branches: [],
+        offers: [],
+        geocode: async () => ({
+          lat: 54.3,
+          lng: 10.1,
+          displayName: "Hafenstr. 1, Kiel",
+          postcode: "24103",
+        }),
+      });
+      expect(plan.updates[0].displayName).to.equal("Hafenstr. 1, Kiel");
+    });
+  });
+
+  describe("planned-from values and write filter", () => {
+    it("carries the values the plan was computed from and guards the write with them", async () => {
+      const plan = await planBackfill({
+        companies: [company()],
+        branches: [branch()],
+        offers: [offer(), branchOffer({ id: "o2" })],
+        geocode,
+      });
+      const byId = Object.fromEntries(plan.updates.map((u) => [u.id, u]));
+      expect(writeFilter("t", byId.c1)).to.deep.equal({
+        tenantId: "t",
+        id: "c1",
+        location: null,
+        street: "Hafenstr. 1",
+        postalCode: "24103",
+        city: "Kiel",
+      });
+      expect(writeFilter("t", byId.o1)).to.deep.equal({
+        tenantId: "t",
+        id: "o1",
+        location: null,
+        companyId: "c1",
+        branchId: { $in: ["", null] },
+        city: "Kiel",
+        postalCode: "24103",
+        districtId: "d-kiel",
+      });
+      expect(writeFilter("t", byId.o2).branchId).to.equal("b1");
+    });
+    it("treats a missing branchId as head office", async () => {
+      const o = offer();
+      delete o.branchId;
+      const plan = await planBackfill({
+        companies: [company({ location: point(10, 54) })],
+        branches: [],
+        offers: [o],
+        geocode,
+      });
+      expect(plan.updates[0].plannedFrom.branchId).to.equal("");
+    });
+  });
+
+  describe("plan file", () => {
+    const make = async () => {
+      const plan = await planBackfill({
+        companies: [company()],
+        branches: [],
+        offers: [offer()],
+        geocode,
+      });
+      return serializePlan({
+        tenant: "t",
+        target: "h/db",
+        createdAt: "2026-12-03T00:00:00Z",
+        plan,
+      });
+    };
+    it("round-trips", async () => {
+      const text = await make();
+      const parsed = parsePlan(text, "t");
+      expect(parsed.updates).to.have.length(2);
+      expect(parsed.target).to.equal("h/db");
+      expect(writeFilter("t", parsed.updates[1]).branchId).to.deep.equal({
+        $in: ["", null],
+      });
+    });
+    it("rejects a tenant mismatch", async () => {
+      const text = await make();
+      expect(() => parsePlan(text, "other")).to.throw(/tenant/);
+    });
+    it("rejects invalid files", async () => {
+      const text = await make();
+      expect(() => parsePlan("{nope", "t")).to.throw();
+      expect(() => parsePlan("{}", "t")).to.throw();
+      const bad = JSON.parse(text);
+      bad.updates[0].collection = "users";
+      expect(() => parsePlan(JSON.stringify(bad), "t")).to.throw();
+      const bad2 = JSON.parse(text);
+      bad2.updates[0].location = { type: "Point", coordinates: [1, 2] };
+      expect(() => parsePlan(JSON.stringify(bad2), "t")).to.throw();
+      const bad3 = JSON.parse(text);
+      delete bad3.updates[0].plannedFrom;
+      expect(() => parsePlan(JSON.stringify(bad3), "t")).to.throw();
     });
   });
 });

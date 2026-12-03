@@ -10,9 +10,19 @@ const hasLocation = (x) =>
   !!x.location &&
   Array.isArray(x.location.coordinates) &&
   x.location.coordinates.length === 2;
-const norm = (v) => String(v || "").trim().toLowerCase();
+const norm = (v) =>
+  String(v || "")
+    .trim()
+    .toLowerCase();
 
 const toPoint = (lat, lng) => ({ type: "Point", coordinates: [lng, lat] });
+
+const orNull = (v) => (v === undefined ? null : v);
+const addressOf = (e) => ({
+  street: e.street,
+  postalCode: e.postalCode,
+  city: e.city,
+});
 
 async function planBackfill({ companies, branches, offers, geocode }) {
   const updates = [];
@@ -27,23 +37,51 @@ async function planBackfill({ companies, branches, offers, geocode }) {
       known.set(key, entity.location);
       return;
     }
-    const miss = (reason) =>
-      misses.push({ collection, id: entity.id, name: entity.name, reason });
-    if (!filled(entity.street) || !filled(entity.postalCode) || !filled(entity.city)) {
+    const address = addressOf(entity);
+    const miss = (reason, displayName) =>
+      misses.push({
+        collection,
+        id: entity.id,
+        name: entity.name,
+        address,
+        reason,
+        ...(displayName ? { displayName } : {}),
+      });
+    if (
+      !filled(entity.street) ||
+      !filled(entity.postalCode) ||
+      !filled(entity.city)
+    ) {
       return miss("no-address");
     }
-    const hit = await geocode({
-      street: entity.street,
-      postalCode: entity.postalCode,
-      city: entity.city,
-    });
+    const hit = await geocode(address);
     if (!hit || !Number.isFinite(hit.lat) || !Number.isFinite(hit.lng)) {
       return miss("no-hit");
     }
-    if (!inRegion(hit.lat, hit.lng)) return miss("outside-region");
+    if (!inRegion(hit.lat, hit.lng))
+      return miss("outside-region", hit.displayName);
+    if (
+      filled(hit.postcode) &&
+      hit.postcode.trim() !== entity.postalCode.trim()
+    ) {
+      return miss("postcode-mismatch", hit.displayName);
+    }
     const location = toPoint(hit.lat, hit.lng);
     known.set(key, location);
-    updates.push({ collection, id: entity.id, location });
+    updates.push({
+      collection,
+      id: entity.id,
+      name: entity.name,
+      address,
+      displayName: hit.displayName || "",
+      location,
+      // the values the plan was computed from; the write is guarded with them
+      plannedFrom: {
+        street: orNull(entity.street),
+        postalCode: orNull(entity.postalCode),
+        city: orNull(entity.city),
+      },
+    });
   };
 
   for (const c of companies) await resolveAddress("companies", c);
@@ -55,9 +93,9 @@ async function planBackfill({ companies, branches, offers, geocode }) {
   for (const o of offers) {
     if (hasLocation(o)) continue;
     // An offer of a branch gets the branch position; an offer of the head
-    // office (branchId "") the company position. A branch without a position
-    // is never replaced by the head office, that would put the pin in the
-    // wrong place.
+    // office (branchId "" / missing) the company position. A branch without a
+    // position is never replaced by the head office, that would put the pin in
+    // the wrong place.
     const source = o.branchId
       ? branchById.get(o.branchId)
       : companyById.get(o.companyId);
@@ -65,11 +103,16 @@ async function planBackfill({ companies, branches, offers, geocode }) {
       ? `company_branches:${o.branchId}`
       : `companies:${o.companyId}`;
     const location =
-      source && source.companyId !== undefined && o.branchId && source.companyId !== o.companyId
+      source && o.branchId && source.companyId !== o.companyId
         ? null
         : source && known.get(sourceKey);
     if (!location) {
-      misses.push({ collection: "offers", id: o.id, name: o.title || o.name || "", reason: "no-source" });
+      misses.push({
+        collection: "offers",
+        id: o.id,
+        name: o.title || o.name || "",
+        reason: "no-source",
+      });
       continue;
     }
 
@@ -77,13 +120,20 @@ async function planBackfill({ companies, branches, offers, geocode }) {
     // positioned: somebody has to decide which of the two is right.
     let divergent = false;
     for (const field of ["city", "postalCode", "districtId"]) {
-      if (filled(o[field]) && filled(source[field]) && norm(o[field]) !== norm(source[field])) {
+      if (
+        filled(o[field]) &&
+        filled(source[field]) &&
+        norm(o[field]) !== norm(source[field])
+      ) {
         divergent = true;
         divergences.push({
           offerId: o.id,
+          title: o.title || "",
           field,
           offerValue: o[field],
           sourceValue: source[field],
+          sourceName: source.name,
+          address: addressOf(source),
         });
       }
     }
@@ -91,13 +141,97 @@ async function planBackfill({ companies, branches, offers, geocode }) {
     updates.push({
       collection: "offers",
       id: o.id,
+      name: o.title || "",
+      sourceName: source.name,
+      address: addressOf(source),
       location,
       sourceCollection: o.branchId ? "company_branches" : "companies",
       sourceId: o.branchId || o.companyId,
+      plannedFrom: {
+        companyId: orNull(o.companyId),
+        branchId: o.branchId || "",
+        city: orNull(o.city),
+        postalCode: orNull(o.postalCode),
+        districtId: orNull(o.districtId),
+      },
     });
   }
 
   return { updates, misses, divergences };
+}
+
+// Filter of the guarded write: the entity must still be unpositioned AND still
+// hold the values the plan was computed from.
+function writeFilter(tenantId, update) {
+  const filter = { tenantId, id: update.id, location: null };
+  for (const [key, value] of Object.entries(update.plannedFrom)) {
+    // a head-office offer may have an empty, null or missing branchId
+    filter[key] =
+      key === "branchId" && value === "" ? { $in: ["", null] } : value;
+  }
+  return filter;
+}
+
+const PLAN_VERSION = 1;
+
+function serializePlan({ tenant, target, createdAt, plan }) {
+  return JSON.stringify(
+    {
+      version: PLAN_VERSION,
+      tenant,
+      target,
+      createdAt,
+      updates: plan.updates,
+      misses: plan.misses,
+      divergences: plan.divergences,
+    },
+    null,
+    2,
+  );
+}
+
+// Parses and validates a plan file for --apply. Throws before any write.
+function parsePlan(text, tenant) {
+  let plan;
+  try {
+    plan = JSON.parse(text);
+  } catch {
+    throw new Error("Plan file is not valid JSON");
+  }
+  if (!plan || plan.version !== PLAN_VERSION) {
+    throw new Error("Plan file has an unsupported version");
+  }
+  if (plan.tenant !== tenant) {
+    throw new Error(`Plan is for tenant "${plan.tenant}", not "${tenant}"`);
+  }
+  if (typeof plan.target !== "string" || typeof plan.createdAt !== "string") {
+    throw new Error("Plan file lacks target or createdAt");
+  }
+  if (
+    !Array.isArray(plan.updates) ||
+    !Array.isArray(plan.misses) ||
+    !Array.isArray(plan.divergences)
+  ) {
+    throw new Error("Plan file lacks updates, misses or divergences");
+  }
+  for (const u of plan.updates) {
+    const ok =
+      u &&
+      COLLECTIONS.includes(u.collection) &&
+      typeof u.id === "string" &&
+      u.id !== "" &&
+      isPoint(u.location) &&
+      inRegion(u.location.coordinates[1], u.location.coordinates[0]) &&
+      u.plannedFrom &&
+      typeof u.plannedFrom === "object" &&
+      Object.keys(u.plannedFrom).length > 0;
+    if (!ok)
+      throw new Error(`Plan file contains an invalid update (${u && u.id})`);
+    if (u.collection === "offers" && !(u.sourceCollection && u.sourceId)) {
+      throw new Error(`Plan file: offer update ${u.id} lacks its source`);
+    }
+  }
+  return plan;
 }
 
 const COLLECTIONS = ["companies", "company_branches", "offers"];
@@ -136,7 +270,9 @@ function revertEntriesFromLog(lines) {
         return;
       }
       if (!isPoint(entry.new)) {
-        throw new Error(`Log line ${i + 1}: "new" is not a valid GeoJSON Point`);
+        throw new Error(
+          `Log line ${i + 1}: "new" is not a valid GeoJSON Point`,
+        );
       }
       parsed.push(entry);
     });
@@ -163,9 +299,18 @@ function describeTarget(dbUrl) {
   const hosts = slash === -1 ? rest : rest.slice(0, slash);
   const db = slash === -1 ? "" : rest.slice(slash + 1);
   if (rest.includes("@")) return unparseable;
-  if (!hosts.split(",").every((h) => /^[A-Za-z0-9._-]+(:\d+)?$/.test(h))) return unparseable;
+  if (!hosts.split(",").every((h) => /^[A-Za-z0-9._-]+(:\d+)?$/.test(h)))
+    return unparseable;
   if (!/^[A-Za-z0-9._-]*$/.test(db)) return unparseable;
   return `${hosts}/${db || "(no database)"}`;
 }
 
-module.exports = { planBackfill, inRegion, revertEntriesFromLog, describeTarget };
+module.exports = {
+  planBackfill,
+  inRegion,
+  writeFilter,
+  serializePlan,
+  parsePlan,
+  revertEntriesFromLog,
+  describeTarget,
+};
