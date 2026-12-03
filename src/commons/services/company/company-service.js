@@ -1,4 +1,5 @@
 const crypto = require("crypto");
+const bunyan = require("bunyan");
 const { v4: uuidv4 } = require("uuid");
 const { User, USER_HOOK_TYPES } = require("../../entities/user/user");
 const UserManager = require("../../data-managers/user-manager");
@@ -26,6 +27,11 @@ const MemberInvitationMail = require("./member-invitation-mail");
 const CompanyStatusMail = require("./company-status-mail");
 const { createResendThrottle } = require("../../utilities/resend-throttle");
 const { isEmail, isURL } = require("validator");
+
+const logger = bunyan.createLogger({
+  name: "company-service.js",
+  level: process.env.LOG_LEVEL,
+});
 
 const DESCRIPTION_MAX_LENGTH = 2000;
 const MAX_MEDIA_ITEMS = 12;
@@ -117,12 +123,21 @@ async function propagateLocationSnapshot(
   if (unchanged) {
     return;
   }
-  await OfferManager.updateLocationSnapshots(
-    tenantId,
-    companyId,
-    branchId,
-    toLocationSnapshot(after),
-  );
+  // The company/branch is already stored: a failing copy must not fail the
+  // request (and skip its audit entry), so it is only logged.
+  try {
+    await OfferManager.updateLocationSnapshots(
+      tenantId,
+      companyId,
+      branchId,
+      toLocationSnapshot(after),
+    );
+  } catch (error) {
+    logger.error(
+      { err: error, tenantId, companyId, branchId },
+      "Could not update the location snapshots of offers",
+    );
+  }
 }
 
 function normalizeBranch(payload, existing) {

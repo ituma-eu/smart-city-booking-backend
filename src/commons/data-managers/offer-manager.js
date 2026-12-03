@@ -75,8 +75,14 @@ class OfferManager {
     snapshot,
   ) {
     const { city, postalCode, districtId, location } = snapshot;
+    // Head-office offers may have a missing or null branchId ($in with null
+    // matches both).
     const result = await OfferModel.updateMany(
-      { tenantId, companyId, branchId },
+      {
+        tenantId,
+        companyId,
+        branchId: branchId === "" ? { $in: ["", null] } : branchId,
+      },
       { $set: { city, postalCode, districtId, location } },
     );
     return result.modifiedCount;

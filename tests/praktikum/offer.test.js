@@ -933,3 +933,44 @@ describe("OfferService — searchPublicOffers (company-name resolution)", () => 
     );
   });
 });
+
+describe("OfferManager — updateLocationSnapshots filter", () => {
+  let captured;
+  let Manager;
+
+  beforeEach(() => {
+    captured = {};
+    mock("../../src/commons/data-managers/models/offerModel", {
+      updateMany: async (filter) => {
+        captured.filter = filter;
+        return { modifiedCount: 2 };
+      },
+    });
+    Manager = mock.reRequire("../../src/commons/data-managers/offer-manager");
+  });
+
+  afterEach(() => {
+    mock.stopAll();
+  });
+
+  const snapshot = {
+    city: "Kiel",
+    postalCode: "1",
+    districtId: "d",
+    location: null,
+  };
+
+  it("matches head-office offers with an empty, null or missing branchId", async () => {
+    await Manager.updateLocationSnapshots("kg", "c1", "", snapshot);
+    expect(captured.filter).to.deep.equal({
+      tenantId: "kg",
+      companyId: "c1",
+      branchId: { $in: ["", null] },
+    });
+  });
+
+  it("matches a real branch id exactly", async () => {
+    await Manager.updateLocationSnapshots("kg", "c1", "b1", snapshot);
+    expect(captured.filter.branchId).to.equal("b1");
+  });
+});

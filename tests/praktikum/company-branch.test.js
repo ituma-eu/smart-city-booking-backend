@@ -10,6 +10,7 @@ describe("CompanyService — branches", () => {
   let CompanyMemberManager;
   let MemberInvitationManager;
   let OfferManager;
+  let AuditLogService;
   let CompanyService;
 
   const existingBranch = () => ({
@@ -44,11 +45,13 @@ describe("CompanyService — branches", () => {
     MemberInvitationManager = {
       getPendingByCompany: sandbox.stub().resolves([]),
     };
+    AuditLogService = { record: sandbox.stub().resolves() };
     OfferManager = {
       countByBranch: sandbox.stub().resolves(0),
       updateLocationSnapshots: sandbox.stub().resolves(0),
     };
 
+    mock("../../src/commons/services/audit-log-service", AuditLogService);
     mock("../../src/commons/data-managers/company-manager", CompanyManager);
     mock("../../src/commons/data-managers/offer-manager", OfferManager);
     mock(
@@ -283,9 +286,38 @@ describe("CompanyService — branches", () => {
           "kielregion",
           "c1",
           "b1",
-          sinon.match.object,
+          {
+            city: "Rendsburg",
+            postalCode: "24103",
+            districtId: "district-kiel",
+            location: { type: "Point", coordinates: [10.13, 54.32] },
+          },
         ),
       ).to.equal(true);
+    });
+
+    it("pushes a coordinates-only change into the offers of that branch", async () => {
+      CompanyBranchManager.getBranch.resolves(existingBranch());
+      await CompanyService.updateCompanyBranch("kielregion", "c1", "b1", {
+        name: "Neu",
+        lat: 54.5,
+        lng: 10.5,
+      });
+      expect(OfferManager.updateLocationSnapshots.calledOnce).to.equal(true);
+      expect(
+        OfferManager.updateLocationSnapshots.firstCall.args[3].location,
+      ).to.deep.equal({ type: "Point", coordinates: [10.5, 54.5] });
+    });
+
+    it("still saves and audits when the offer snapshot update fails", async () => {
+      CompanyBranchManager.getBranch.resolves(existingBranch());
+      OfferManager.updateLocationSnapshots.rejects(new Error("db down"));
+      await CompanyService.updateCompanyBranch("kielregion", "c1", "b1", {
+        name: "Neu",
+        city: "Rendsburg",
+      });
+      expect(CompanyBranchManager.storeBranch.calledOnce).to.equal(true);
+      expect(AuditLogService.record.calledOnce).to.equal(true);
     });
 
     it("leaves offers alone when address and position are unchanged", async () => {

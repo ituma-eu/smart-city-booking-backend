@@ -8,6 +8,7 @@ describe("CompanyService — profile", () => {
   let TaxonomyTermManager;
   let CompanyMediaManager;
   let OfferManager;
+  let AuditLogService;
   let CompanyService;
 
   const existing = () => ({
@@ -45,8 +46,10 @@ describe("CompanyService — profile", () => {
       removeMedia: sandbox.stub().resolves(),
     };
 
+    AuditLogService = { record: sandbox.stub().resolves() };
     OfferManager = { updateLocationSnapshots: sandbox.stub().resolves(0) };
 
+    mock("../../src/commons/services/audit-log-service", AuditLogService);
     mock("../../src/commons/data-managers/company-manager", CompanyManager);
     mock("../../src/commons/data-managers/offer-manager", OfferManager);
     mock(
@@ -134,6 +137,38 @@ describe("CompanyService — profile", () => {
           },
         ),
       ).to.equal(true);
+    });
+
+    it("pushes a coordinates-only change into its head-office offers", async () => {
+      CompanyManager.getCompany.resolves({
+        ...existing(),
+        location: { type: "Point", coordinates: [10, 54] },
+      });
+      await CompanyService.updateCompanyProfile("kielregion", "c1", {
+        name: "Alt GmbH",
+        lat: 54.5,
+        lng: 10.5,
+      });
+      expect(OfferManager.updateLocationSnapshots.calledOnce).to.equal(true);
+      expect(
+        OfferManager.updateLocationSnapshots.firstCall.args[3],
+      ).to.deep.equal({
+        city: "Kiel",
+        postalCode: "",
+        districtId: "",
+        location: { type: "Point", coordinates: [10.5, 54.5] },
+      });
+    });
+
+    it("still saves and audits when the offer snapshot update fails", async () => {
+      CompanyManager.getCompany.resolves({ ...existing(), location: null });
+      OfferManager.updateLocationSnapshots.rejects(new Error("db down"));
+      await CompanyService.updateCompanyProfile("kielregion", "c1", {
+        name: "Alt GmbH",
+        city: "Rendsburg",
+      });
+      expect(CompanyManager.storeCompany.calledOnce).to.equal(true);
+      expect(AuditLogService.record.calledOnce).to.equal(true);
     });
 
     it("leaves offers alone when address and position are unchanged", async () => {
