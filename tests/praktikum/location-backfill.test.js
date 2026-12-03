@@ -433,5 +433,63 @@ describe("location backfill", () => {
       delete bad3.updates[0].plannedFrom;
       expect(() => parsePlan(JSON.stringify(bad3), "t")).to.throw();
     });
+
+    describe("tampered plans", () => {
+      const tamper = async (fn) => {
+        const bad = JSON.parse(await make());
+        fn(bad);
+        return JSON.stringify(bad);
+      };
+      const check = async (fn) => {
+        const text = await tamper(fn);
+        expect(() => parsePlan(text, "t")).to.throw();
+      };
+      it("rejects unknown plannedFrom keys", async () => {
+        await check((p) => (p.updates[0].plannedFrom.tenantId = "other"));
+        await check((p) => (p.updates[0].plannedFrom.location = null));
+        await check((p) => delete p.updates[0].plannedFrom.city);
+      });
+      it("rejects non-string plannedFrom values", async () => {
+        await check((p) => (p.updates[0].plannedFrom.city = { $ne: null }));
+        await check((p) => (p.updates[0].plannedFrom.city = 5));
+      });
+      it("rejects an unknown collection or source collection", async () => {
+        await check((p) => (p.updates[0].collection = "users"));
+        await check((p) => (p.updates[1].sourceCollection = "users"));
+      });
+      it("rejects a location outside the region", async () => {
+        await check((p) => (p.updates[0].location = point(11.5, 48.1)));
+      });
+      it("rejects an offer position that differs from its source's", async () => {
+        await check((p) => (p.updates[1].location = point(10.2, 54.4)));
+        await check((p) => (p.updates[1].sourcePlanned = false));
+        await check((p) => (p.updates[1].sourceId = "c2"));
+      });
+      it("accepts an offer inheriting from an already positioned source", async () => {
+        const plan = await planBackfill({
+          companies: [company({ location: point(10, 54) })],
+          branches: [],
+          offers: [offer()],
+          geocode,
+        });
+        const text = serializePlan({
+          tenant: "t",
+          target: "h/db",
+          createdAt: "x",
+          plan,
+        });
+        expect(parsePlan(text, "t").updates[0].sourcePlanned).to.equal(false);
+      });
+      it("writeFilter never lets plannedFrom override the fixed keys", () => {
+        const f = writeFilter("t", {
+          collection: "companies",
+          id: "c1",
+          plannedFrom: { tenantId: "other", id: "x", location: { $ne: null } },
+        });
+        expect(f.tenantId).to.equal("t");
+        expect(f.id).to.equal("c1");
+        expect(f.location).to.equal(null);
+      });
+    });
   });
 });

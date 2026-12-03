@@ -17,6 +17,9 @@ const norm = (v) =>
 
 const toPoint = (lat, lng) => ({ type: "Point", coordinates: [lng, lat] });
 
+const sourceCollectionOf = (o) =>
+  o.branchId ? "company_branches" : "companies";
+const sourceIdOf = (o) => o.branchId || o.companyId;
 const orNull = (v) => (v === undefined ? null : v);
 const addressOf = (e) => ({
   street: e.street,
@@ -74,6 +77,7 @@ async function planBackfill({ companies, branches, offers, geocode }) {
       name: entity.name,
       address,
       displayName: hit.displayName || "",
+      postcodeVerified: filled(hit.postcode),
       location,
       // the values the plan was computed from; the write is guarded with them
       plannedFrom: {
@@ -147,6 +151,10 @@ async function planBackfill({ companies, branches, offers, geocode }) {
       location,
       sourceCollection: o.branchId ? "company_branches" : "companies",
       sourceId: o.branchId || o.companyId,
+      // true: the source is positioned by this same plan; false: it already had a position
+      sourcePlanned: updates.some(
+        (u) => u.collection === sourceCollectionOf(o) && u.id === sourceIdOf(o),
+      ),
       plannedFrom: {
         companyId: orNull(o.companyId),
         branchId: o.branchId || "",
@@ -163,11 +171,17 @@ async function planBackfill({ companies, branches, offers, geocode }) {
 // Filter of the guarded write: the entity must still be unpositioned AND still
 // hold the values the plan was computed from.
 function writeFilter(tenantId, update) {
-  const filter = { tenantId, id: update.id, location: null };
+  const filter = {};
   for (const [key, value] of Object.entries(update.plannedFrom)) {
-    // a head-office offer may have an empty, null or missing branchId
-    filter[key] =
-      key === "branchId" && value === "" ? { $in: ["", null] } : value;
+    filter[key] = value;
+  }
+  // fixed keys last: nothing from the plan can override them
+  filter.tenantId = tenantId;
+  filter.id = update.id;
+  filter.location = null;
+  // a head-office offer may have an empty, null or missing branchId
+  if (update.collection === "offers" && filter.branchId === "") {
+    filter.branchId = { $in: ["", null] };
   }
   return filter;
 }
@@ -214,21 +228,67 @@ function parsePlan(text, tenant) {
   ) {
     throw new Error("Plan file lacks updates, misses or divergences");
   }
+  const PLANNED_FROM_KEYS = {
+    companies: ["street", "postalCode", "city"],
+    company_branches: ["street", "postalCode", "city"],
+    offers: ["companyId", "branchId", "city", "postalCode", "districtId"],
+  };
+  const seen = new Set();
   for (const u of plan.updates) {
-    const ok =
-      u &&
-      COLLECTIONS.includes(u.collection) &&
-      typeof u.id === "string" &&
-      u.id !== "" &&
-      isPoint(u.location) &&
-      inRegion(u.location.coordinates[1], u.location.coordinates[0]) &&
-      u.plannedFrom &&
-      typeof u.plannedFrom === "object" &&
-      Object.keys(u.plannedFrom).length > 0;
-    if (!ok)
-      throw new Error(`Plan file contains an invalid update (${u && u.id})`);
-    if (u.collection === "offers" && !(u.sourceCollection && u.sourceId)) {
-      throw new Error(`Plan file: offer update ${u.id} lacks its source`);
+    const bad = (why) => {
+      throw new Error(
+        `Plan file contains an invalid update (${u && u.id}): ${why}`,
+      );
+    };
+    if (!u || typeof u !== "object") bad("not an object");
+    if (!COLLECTIONS.includes(u.collection)) bad("unknown collection");
+    if (typeof u.id !== "string" || u.id === "") bad("missing id");
+    if (seen.has(`${u.collection}:${u.id}`)) bad("duplicate");
+    seen.add(`${u.collection}:${u.id}`);
+    if (
+      !isPoint(u.location) ||
+      !inRegion(u.location.coordinates[1], u.location.coordinates[0])
+    ) {
+      bad("location is not a Point inside the region");
+    }
+    const pf = u.plannedFrom;
+    if (!pf || typeof pf !== "object" || Array.isArray(pf))
+      bad("no plannedFrom");
+    const allowed = PLANNED_FROM_KEYS[u.collection];
+    const keys = Object.keys(pf);
+    if (
+      keys.length !== allowed.length ||
+      !keys.every((k) => allowed.includes(k))
+    ) {
+      bad("plannedFrom keys are not exactly the expected ones");
+    }
+    if (!keys.every((k) => pf[k] === null || typeof pf[k] === "string")) {
+      bad("plannedFrom values must be strings or null");
+    }
+    if (u.collection === "offers") {
+      const isHead = pf.branchId === "";
+      if (typeof pf.companyId !== "string" || pf.companyId === "")
+        bad("no companyId");
+      if (pf.branchId === null) bad("branchId must be a string");
+      if (
+        u.sourceCollection !== (isHead ? "companies" : "company_branches") ||
+        u.sourceId !== (isHead ? pf.companyId : pf.branchId)
+      ) {
+        bad("source does not match the offer");
+      }
+      const sourceUpdate = plan.updates.find(
+        (x) => x && x.collection === u.sourceCollection && x.id === u.sourceId,
+      );
+      if (u.sourcePlanned === true) {
+        if (
+          !sourceUpdate ||
+          JSON.stringify(sourceUpdate.location) !== JSON.stringify(u.location)
+        ) {
+          bad("location differs from the planned position of its source");
+        }
+      } else if (u.sourcePlanned !== false || sourceUpdate) {
+        bad("inconsistent source marker");
+      }
     }
   }
   return plan;

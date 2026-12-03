@@ -132,7 +132,9 @@ function printPlan(plan) {
       u.collection === "offers"
         ? `"${u.name}" (inherits from ${u.sourceCollection} "${u.sourceName}")`
         : `"${u.name}"`;
-    const hit = u.displayName ? `; hit: ${u.displayName}` : "";
+    const hit = u.displayName
+      ? `; hit: ${u.displayName}${u.postcodeVerified === false ? " [postcode unverified / PLZ ungeprüft]" : ""}`
+      : "";
     console.log(
       `  ${u.collection} ${u.id} ${what}: ${addr(u.address)}${hit} -> [${u.location.coordinates.join(", ")}]`,
     );
@@ -234,6 +236,8 @@ async function main() {
   if (args.apply && nonEmptyFile(args.log)) {
     throw new Error("--log file already exists, choose a new file per run");
   }
+  // Opened before anything is geocoded, so an unwritable path fails early.
+  const planOutFd = args.planOut ? fs.openSync(args.planOut, "a") : null;
   const mode = args.revert ? "REVERT" : args.apply ? "APPLY" : "DRY RUN";
   const target = describeTarget(process.env.DB_URL);
   console.log(`Target: ${target}, tenant: ${args.tenant}, mode: ${mode}`);
@@ -273,20 +277,21 @@ async function main() {
     });
     printPlan(plan);
     if (args.planOut) {
-      fs.writeFileSync(
-        args.planOut,
+      fs.writeSync(
+        planOutFd,
         serializePlan({
           tenant: args.tenant,
           target,
           createdAt: new Date().toISOString(),
           plan,
         }),
-        { flag: "wx" },
       );
+      fs.fsyncSync(planOutFd);
       console.log(`Plan written to ${args.planOut}`);
     }
   } finally {
     if (logFd !== null) fs.closeSync(logFd);
+    if (planOutFd !== null) fs.closeSync(planOutFd);
     await mongoose.disconnect();
   }
 }
