@@ -1336,6 +1336,42 @@ describe("OfferManager — searchOnline query building", () => {
     });
   });
 
+  it("radius search falls back to main locations when the additional pipeline fails", async () => {
+    captured.geoResults.location = [{ id: "a", _dist: 5 }];
+    const model = require("../../src/commons/data-managers/models/offerModel");
+    const aggregate = model.aggregate;
+    model.aggregate = (pipeline) =>
+      pipeline[0].$geoNear.key === "additionalLocations.location"
+        ? Promise.reject(new Error("no index"))
+        : aggregate(pipeline);
+    const result = await OfferManager2.searchOnline("kg", {
+      lat: 54.3,
+      lng: 10.1,
+      radiusMeters: 1000,
+    });
+    expect(result.map((o) => o.id)).to.deep.equal(["a"]);
+  });
+
+  it("radius search rejects when the main pipeline fails", async () => {
+    const model = require("../../src/commons/data-managers/models/offerModel");
+    const aggregate = model.aggregate;
+    model.aggregate = (pipeline) =>
+      pipeline[0].$geoNear.key === "location"
+        ? Promise.reject(new Error("main down"))
+        : aggregate(pipeline);
+    let error;
+    try {
+      await OfferManager2.searchOnline("kg", {
+        lat: 54.3,
+        lng: 10.1,
+        radiusMeters: 1000,
+      });
+    } catch (e) {
+      error = e;
+    }
+    expect(error && error.message).to.equal("main down");
+  });
+
   it("geo filter query without district/city equals the former query", async () => {
     await OfferManager2.searchOnline("kg", {
       lat: 54.3,

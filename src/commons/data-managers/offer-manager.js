@@ -1,6 +1,12 @@
 const Offer = require("../entities/company/offer");
 const OfferModel = require("./models/offerModel");
 const { escapeRegex } = require("../utilities/regex-utils");
+const bunyan = require("bunyan");
+
+const logger = bunyan.createLogger({
+  name: "offer-manager.js",
+  level: process.env.LOG_LEVEL || "info",
+});
 
 const DEFAULT_SEARCH_LIMIT = 50;
 // generous cap so the map can render every matching marker (client paginates)
@@ -273,13 +279,24 @@ class OfferManager {
       type: "Point",
       coordinates: [filters.lng, filters.lat],
     };
-    const [main, additional] = await Promise.all(
-      GEO_KEYS.map((key) =>
-        OfferModel.aggregate(
-          OfferManager.buildGeoPipeline(key, near, filters, query, window),
-        ),
-      ),
-    );
+    const [mainKey, additionalKey] = GEO_KEYS;
+    const run = (key) =>
+      OfferModel.aggregate(
+        OfferManager.buildGeoPipeline(key, near, filters, query, window),
+      );
+    // A failing additional-locations pipeline (e.g. its 2dsphere index is
+    // missing or still building) must not break the radius search: fall back
+    // to the main locations. A failing main pipeline still propagates.
+    const [main, additional] = await Promise.all([
+      run(mainKey),
+      run(additionalKey).catch((error) => {
+        logger.error(
+          "Radius search continues with main locations only: additional-locations pipeline failed",
+          { tenantId: query && query.tenantId, error: error && error.message },
+        );
+        return [];
+      }),
+    ]);
     return mergeByNearestDistance([main, additional], skip, limit).map((doc) =>
       OfferModel.hydrate(doc).toEntity(),
     );

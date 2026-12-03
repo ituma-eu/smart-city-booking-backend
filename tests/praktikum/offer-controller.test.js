@@ -430,6 +430,31 @@ describe("OfferController", () => {
       expect(f.radiusMeters).to.equal(30000);
     });
 
+    for (const [name, query] of [
+      ["lat out of range", { lat: "200", lng: "10.1", radius: "30" }],
+      ["lng out of range", { lat: "54.3", lng: "-181", radius: "30" }],
+      ["radius zero", { lat: "54.3", lng: "10.1", radius: "0" }],
+      ["radius negative", { lat: "54.3", lng: "10.1", radius: "-5" }],
+    ]) {
+      it(`400 and no service call for ${name}`, async () => {
+        const r = res();
+        await OfferController.searchOffers(req({ query }), r);
+        expect(r.statusCode).to.equal(400);
+        expect(OfferService.searchPublicOffers.called).to.equal(false);
+      });
+    }
+
+    it("accepts boundary coordinates unchanged", async () => {
+      const r = res();
+      await OfferController.searchOffers(
+        req({ query: { lat: "90", lng: "-180", radius: "1" } }),
+        r,
+      );
+      expect(r.statusCode).to.equal(200);
+      const f = OfferService.searchPublicOffers.firstCall.args[1];
+      expect([f.lat, f.lng, f.radiusMeters]).to.deep.equal([90, -180, 1000]);
+    });
+
     it("drops geo when radius is missing", async () => {
       const r = res();
       await OfferController.searchOffers(

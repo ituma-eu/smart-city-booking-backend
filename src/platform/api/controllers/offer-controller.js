@@ -399,6 +399,13 @@ class OfferController {
       const lng = parseFloat(q.lng);
       const radiusKm = parseFloat(q.radius);
       if (
+        (Number.isFinite(lat) && (lat < -90 || lat > 90)) ||
+        (Number.isFinite(lng) && (lng < -180 || lng > 180)) ||
+        (Number.isFinite(radiusKm) && radiusKm <= 0)
+      ) {
+        return response.status(400).send("Invalid geo parameters.");
+      }
+      if (
         Number.isFinite(lat) &&
         Number.isFinite(lng) &&
         Number.isFinite(radiusKm) &&
