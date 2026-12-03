@@ -2,6 +2,8 @@ const { expect } = require("chai");
 const {
   planBackfill,
   inRegion,
+  revertEntriesFromLog,
+  describeTarget,
 } = require("../../scripts/lib/location-backfill");
 
 const point = (lng, lat) => ({ type: "Point", coordinates: [lng, lat] });
@@ -210,5 +212,58 @@ describe("location backfill", () => {
     expect(inRegion(48.1, 11.5)).to.equal(false);
     expect(inRegion(53.3, 7.8)).to.equal(true);
     expect(inRegion(55.11, 10)).to.equal(false);
+  });
+
+  describe("revertEntriesFromLog", () => {
+    const line = (o) => JSON.stringify(o);
+    const applied = { collection: "offers", id: "o1", old: null, new: point(10, 54) };
+
+    it("returns applied entries", () => {
+      expect(revertEntriesFromLog([line(applied), ""])).to.deep.equal([applied]);
+    });
+    it("skips entries marked not-applied", () => {
+      const out = revertEntriesFromLog([
+        line(applied),
+        line({ collection: "offers", id: "o1", status: "not-applied" }),
+        line({ ...applied, id: "o2" }),
+      ]);
+      expect(out.map((e) => e.id)).to.deep.equal(["o2"]);
+    });
+    it("throws on unknown collection", () => {
+      expect(() => revertEntriesFromLog([line({ ...applied, collection: "users" })])).to.throw();
+    });
+    it("throws when new is not a valid Point", () => {
+      expect(() => revertEntriesFromLog([line({ ...applied, new: null })])).to.throw();
+      expect(() => revertEntriesFromLog([line({ ...applied, new: { type: "Point", coordinates: [1] } })])).to.throw();
+      expect(() => revertEntriesFromLog([line({ ...applied, new: { type: "Point", coordinates: ["1", "2"] } })])).to.throw();
+      expect(() => revertEntriesFromLog([line({ ...applied, new: { type: "Line", coordinates: [1, 2] } })])).to.throw();
+    });
+    it("throws on malformed JSON", () => {
+      expect(() => revertEntriesFromLog(["{nope"])).to.throw();
+    });
+  });
+
+  describe("describeTarget", () => {
+    it("handles a single host", () => {
+      expect(describeTarget("mongodb://127.0.0.1:27018/booking-manager")).to.equal("127.0.0.1:27018/booking-manager");
+    });
+    it("handles mongodb+srv", () => {
+      expect(describeTarget("mongodb+srv://u:p@cluster0.example.net/db?retryWrites=true")).to.equal("cluster0.example.net/db");
+    });
+    it("handles multiple hosts and drops the query", () => {
+      expect(describeTarget("mongodb://u:p@h1:27017,h2:27017/db?replicaSet=rs0")).to.equal("h1:27017,h2:27017/db");
+    });
+    it("never prints credentials, even with @ in the password", () => {
+      const out = describeTarget("mongodb://user:pa@ss@host:27017/db");
+      expect(out).to.equal("host:27017/db");
+    });
+    it("handles no credentials", () => {
+      expect(describeTarget("mongodb://host/db")).to.equal("host/db");
+    });
+    it("returns a placeholder for garbage without echoing it", () => {
+      expect(describeTarget("secret:pw@@nonsense")).to.equal("(unparseable DB_URL)");
+      expect(describeTarget(undefined)).to.equal("(unparseable DB_URL)");
+      expect(describeTarget("mongodb://user:pw@/ db")).to.equal("(unparseable DB_URL)");
+    });
   });
 });

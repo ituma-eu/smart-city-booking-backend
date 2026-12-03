@@ -8,7 +8,7 @@
 
 const fs = require("fs");
 const mongoose = require("mongoose");
-const { planBackfill } = require("./lib/location-backfill");
+const { planBackfill, revertEntriesFromLog, describeTarget } = require("./lib/location-backfill");
 
 const NOMINATIM = "https://nominatim.openstreetmap.org/search";
 const USER_AGENT = "praktikumsboerse-backfill";
@@ -62,33 +62,12 @@ function makeGeocode() {
   };
 }
 
-const COLLECTIONS = ["companies", "company_branches", "offers"];
-
-function describeTarget(dbUrl) {
-  try {
-    const u = new URL(dbUrl);
-    return `${u.host}${u.pathname}`;
-  } catch {
-    return "(unparseable DB_URL)";
-  }
-}
-
 async function revert(db, tenantId, file) {
-  const entries = fs
-    .readFileSync(file, "utf8")
-    .split("\n")
-    .filter(Boolean)
-    .map((line) => JSON.parse(line));
-  for (const entry of entries) {
-    if (!COLLECTIONS.includes(entry.collection)) {
-      throw new Error(`Log contains unknown collection "${entry.collection}", aborting before any write`);
-    }
-  }
-  const lines = entries;
+  // Parses and validates the whole log before the first write.
+  const entries = revertEntriesFromLog(fs.readFileSync(file, "utf8").split("\n"));
   let reverted = 0;
   let skipped = 0;
-  for (const line of lines) {
-    const entry = line;
+  for (const entry of entries) {
     const res = await db.collection(entry.collection).updateOne(
       {
         tenantId,
@@ -161,14 +140,19 @@ async function main() {
         .collection(u.collection)
         .updateOne({ tenantId: args.tenant, id: u.id, location: null }, { $set: { location: u.location } });
       if (res.modifiedCount === 1) written++;
-      else failedSources.add(`${u.collection}:${u.id}`);
+      else {
+        failedSources.add(`${u.collection}:${u.id}`);
+        // Marks the intent line as not applied so --revert never touches it.
+        fs.writeSync(logFd, JSON.stringify({ collection: u.collection, id: u.id, status: "not-applied" }) + "\n");
+        fs.fsyncSync(logFd);
+      }
     }
     console.log(`Applied: ${written} of ${plan.updates.length} update(s) written`);
     if (skippedOffers.length) {
-      console.log(`Skipped ${skippedOffers.length} offer(s) because their source was not written: ${skippedOffers.join(", ")}`);
+      console.log(`Offers skipped because their source was not written (${skippedOffers.length}): ${skippedOffers.join(", ")}`);
     }
     if (failedSources.size) {
-      console.log(`Not written (no longer matched location: null): ${[...failedSources].join(", ")}`);
+      console.log(`Sources whose write changed nothing (location no longer null) (${failedSources.size}): ${[...failedSources].join(", ")}`);
     }
   } finally {
     if (logFd !== null) fs.closeSync(logFd);

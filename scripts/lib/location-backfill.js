@@ -100,4 +100,66 @@ async function planBackfill({ companies, branches, offers, geocode }) {
   return { updates, misses, divergences };
 }
 
-module.exports = { planBackfill, inRegion };
+const COLLECTIONS = ["companies", "company_branches", "offers"];
+
+const isPoint = (v) =>
+  !!v &&
+  v.type === "Point" &&
+  Array.isArray(v.coordinates) &&
+  v.coordinates.length === 2 &&
+  v.coordinates.every((n) => typeof n === "number" && Number.isFinite(n));
+
+// Parses the JSONL log into the entries that may be reverted. Throws on any
+// malformed line, unknown collection or invalid Point, so the caller can abort
+// before the first write. Entries marked "not-applied" are skipped.
+function revertEntriesFromLog(lines) {
+  const parsed = [];
+  lines
+    .filter((l) => l.trim() !== "")
+    .forEach((line, i) => {
+      let entry;
+      try {
+        entry = JSON.parse(line);
+      } catch {
+        throw new Error(`Log line ${i + 1} is not valid JSON`);
+      }
+      if (!entry || !COLLECTIONS.includes(entry.collection)) {
+        throw new Error(`Log line ${i + 1}: unknown collection`);
+      }
+      if (typeof entry.id !== "string" || entry.id === "") {
+        throw new Error(`Log line ${i + 1}: missing id`);
+      }
+      if (entry.status === "not-applied") {
+        parsed.push({ ...entry, notApplied: true });
+        return;
+      }
+      if (!isPoint(entry.new)) {
+        throw new Error(`Log line ${i + 1}: "new" is not a valid GeoJSON Point`);
+      }
+      parsed.push(entry);
+    });
+  const notApplied = new Set(
+    parsed.filter((e) => e.notApplied).map((e) => `${e.collection}:${e.id}`),
+  );
+  return parsed.filter(
+    (e) => !e.notApplied && !notApplied.has(`${e.collection}:${e.id}`),
+  );
+}
+
+// Host(s) and database of a MongoDB URL for display. Never returns credentials
+// (everything up to the last "@") or the query string.
+function describeTarget(dbUrl) {
+  const unparseable = "(unparseable DB_URL)";
+  if (typeof dbUrl !== "string") return unparseable;
+  const m = /^mongodb(?:\+srv)?:\/\/([^?]*)/.exec(dbUrl.trim());
+  if (!m) return unparseable;
+  const rest = m[1].slice(m[1].lastIndexOf("@") + 1);
+  const slash = rest.indexOf("/");
+  const hosts = slash === -1 ? rest : rest.slice(0, slash);
+  const db = slash === -1 ? "" : rest.slice(slash + 1);
+  if (!/^[A-Za-z0-9._\-\[\]:]+(,[A-Za-z0-9._\-\[\]:]+)*$/.test(hosts)) return unparseable;
+  if (!/^[A-Za-z0-9._\-]*$/.test(db)) return unparseable;
+  return `${hosts}/${db || "(no database)"}`;
+}
+
+module.exports = { planBackfill, inRegion, revertEntriesFromLog, describeTarget };
