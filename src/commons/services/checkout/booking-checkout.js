@@ -797,6 +797,14 @@ async function bookGroup(
   const allBookings = [];
   const bookingOfAttempt = new Map();
 
+  /** Every member and its files back, where the group does not come about. */
+  const rollbackMembers = async () => {
+    if (simulate) return;
+    for (const booking of allBookings) {
+      await rollback(tenantId, booking);
+    }
+  };
+
   for (const bookingAttempt of sortedBookingAttempts) {
     bookingAttempt.mail = contactData.mail;
     bookingAttempt.name = contactData.name;
@@ -823,6 +831,9 @@ async function bookGroup(
         { ...checkout, attemptIndex: bookingAttempts.indexOf(bookingAttempt) },
         err,
       );
+      // The members stored before the refused one: no effect of the
+      // lifecycle has run for them yet.
+      await rollbackMembers();
       throw err;
     }
 
@@ -851,14 +862,6 @@ async function bookGroup(
       throw err;
     }
   }
-
-  /** Every member and its files back, where the group does not come about. */
-  const rollbackMembers = async () => {
-    if (simulate) return;
-    for (const booking of allBookings) {
-      await rollback(tenantId, booking);
-    }
-  };
 
   let uniqueId;
   try {
