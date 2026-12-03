@@ -100,6 +100,12 @@ class OfferController {
     }
   }
 
+  // true when the request carries no additionalBranchIds, or only an empty list
+  static _noAdditionalBranches(body) {
+    const ids = body && body.additionalBranchIds;
+    return ids === undefined || (Array.isArray(ids) && ids.length === 0);
+  }
+
   static async createOffer(request, response) {
     try {
       const tenantId = request.params.tenant;
@@ -126,6 +132,13 @@ class OfferController {
           tenantId,
           "offers:create",
         ))
+      ) {
+        return response.sendStatus(403);
+      }
+      // members restricted to a branch may not set additional locations
+      if (
+        CompanyController._memberBranchScope(access) !== null &&
+        !OfferController._noAdditionalBranches(request.body)
       ) {
         return response.sendStatus(403);
       }
@@ -195,11 +208,21 @@ class OfferController {
           .status(403)
           .send("Archived offers can only be changed by an admin");
       }
+      // members restricted to a branch may not set additional locations;
+      // their saves keep the stored list
+      let body = request.body;
+      if (CompanyController._memberBranchScope(access) !== null) {
+        if (!OfferController._noAdditionalBranches(body)) {
+          return response.sendStatus(403);
+        }
+        const { additionalBranchIds, ...rest } = body;
+        body = rest;
+      }
       const offer = await OfferService.updateOffer(
         tenantId,
         companyId,
         offerId,
-        request.body,
+        body,
       );
       return response.status(200).send(offer);
     } catch (error) {

@@ -205,6 +205,56 @@ describe("OfferController", () => {
       expect(OfferService.updateOffer.called).to.equal(false);
     });
 
+    describe("additional locations for branch-scoped members", () => {
+      beforeEach(() => {
+        CompanyController._memberBranchScope.returns("b1");
+      });
+
+      it("a branch-scoped member gets 403 when sending additionalBranchIds", async () => {
+        const body = { branchId: "b1", additionalBranchIds: ["b2"] };
+        const r = res();
+        await OfferController.createOffer(req({ body }), r);
+        expect(r.statusCode).to.equal(403);
+        expect(OfferService.createOffer.called).to.equal(false);
+
+        const r2 = res();
+        await OfferController.updateOffer(req({ body }), r2);
+        expect(r2.statusCode).to.equal(403);
+        expect(OfferService.updateOffer.called).to.equal(false);
+      });
+
+      it("a branch-scoped member updating an offer keeps its additionalLocations", async () => {
+        const r = res();
+        await OfferController.updateOffer(
+          req({
+            body: { branchId: "b1", title: "X", additionalBranchIds: [] },
+          }),
+          r,
+        );
+        expect(r.statusCode).to.equal(200);
+        const sent = OfferService.updateOffer.firstCall.args[3];
+        expect(sent).to.not.have.property("additionalBranchIds");
+        expect(sent.title).to.equal("X");
+      });
+
+      it("a branch-scoped member can still create without additionalBranchIds", async () => {
+        const r = res();
+        await OfferController.createOffer(
+          req({ body: { branchId: "b1", title: "X" } }),
+          r,
+        );
+        expect(r.statusCode).to.equal(201);
+      });
+    });
+
+    it("an unrestricted member forwards additionalBranchIds untouched", async () => {
+      const body = { title: "X", additionalBranchIds: ["", "b2"] };
+      const r = res();
+      await OfferController.updateOffer(req({ body }), r);
+      expect(r.statusCode).to.equal(200);
+      expect(OfferService.updateOffer.firstCall.args[3]).to.deep.equal(body);
+    });
+
     it('updateOffer -> 403 when a branch member moves the offer to company-level ("")', async () => {
       // Can edit their own branch (b1) but NOT company-level ("").
       CompanyController.canEditBranch.callsFake(

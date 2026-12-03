@@ -509,6 +509,274 @@ describe("OfferService", () => {
     });
   });
 
+  describe("additional locations on save", () => {
+    const b2 = () => ({
+      id: "b2",
+      companyId: "c1",
+      city: "Lübeck",
+      postalCode: "23552",
+      districtId: "district-luebeck",
+      location: { type: "Point", coordinates: [10.68, 53.87] },
+    });
+    const b3NoCoords = () => ({
+      id: "b3",
+      companyId: "c1",
+      city: "Plön",
+      postalCode: "24306",
+      districtId: "district-ploen",
+      location: null,
+    });
+    const foreign = () => ({ ...b2(), id: "bx", companyId: "other" });
+    const branches = () => ({
+      b1: branch(),
+      b2: b2(),
+      b3: b3NoCoords(),
+      bx: foreign(),
+    });
+    const stored = () => OfferManager.storeOffer.firstCall.args[0];
+
+    beforeEach(() => {
+      CompanyBranchManager.getBranch.callsFake(
+        async (t, id) => branches()[id] || null,
+      );
+    });
+
+    const existingOffer = (over = {}) => ({
+      id: "o1",
+      tenantId: "kg",
+      companyId: "c1",
+      branchId: "b1",
+      status: "Entwurf",
+      publishedAt: null,
+      reviewNote: "",
+      created: 5,
+      views: 0,
+      location: null,
+      additionalLocations: [
+        {
+          branchId: "b2",
+          city: "Lübeck",
+          postalCode: "23552",
+          districtId: "district-luebeck",
+          location: { type: "Point", coordinates: [10.68, 53.87] },
+        },
+      ],
+      ...over,
+    });
+
+    it("createOffer snapshots head office and branches given in additionalBranchIds", async () => {
+      await OfferService.createOffer(
+        "kg",
+        "c1",
+        basePayload({ additionalBranchIds: ["", "b2"] }),
+      );
+      expect(stored().additionalLocations).to.deep.equal([
+        {
+          branchId: "",
+          city: "Kiel",
+          postalCode: "24103",
+          districtId: "district-kiel",
+          location: { type: "Point", coordinates: [9.99, 54.07] },
+        },
+        {
+          branchId: "b2",
+          city: "Lübeck",
+          postalCode: "23552",
+          districtId: "district-luebeck",
+          location: { type: "Point", coordinates: [10.68, 53.87] },
+        },
+      ]);
+    });
+
+    it("createOffer without additionalBranchIds stores an empty list", async () => {
+      await OfferService.createOffer("kg", "c1", basePayload());
+      expect(stored().additionalLocations).to.deep.equal([]);
+    });
+
+    it("createOffer drops duplicates and the main location from additionalBranchIds", async () => {
+      await OfferService.createOffer(
+        "kg",
+        "c1",
+        basePayload({ additionalBranchIds: ["b1", " b2 ", "b2"] }),
+      );
+      expect(stored().additionalLocations.map((l) => l.branchId)).to.deep.equal(
+        ["b2"],
+      );
+    });
+
+    it("createOffer drops the head office when it is the main location", async () => {
+      await OfferService.createOffer(
+        "kg",
+        "c1",
+        basePayload({ branchId: "", additionalBranchIds: ["", "b2", ""] }),
+      );
+      expect(stored().additionalLocations.map((l) => l.branchId)).to.deep.equal(
+        ["b2"],
+      );
+    });
+
+    it("createOffer stores a site without coordinates with location null", async () => {
+      await OfferService.createOffer(
+        "kg",
+        "c1",
+        basePayload({ additionalBranchIds: ["b3"] }),
+      );
+      expect(stored().additionalLocations[0]).to.include({
+        branchId: "b3",
+        city: "Plön",
+        location: null,
+      });
+    });
+
+    it("createOffer rejects a branch of another company", async () => {
+      let error;
+      try {
+        await OfferService.createOffer(
+          "kg",
+          "c1",
+          basePayload({ additionalBranchIds: ["b2", "bx"] }),
+        );
+      } catch (e) {
+        error = e;
+      }
+      expect(error).to.deep.include({
+        message: "Invalid additional branch",
+        status: 400,
+      });
+      expect(OfferManager.storeOffer.called).to.equal(false);
+    });
+
+    it("createOffer rejects an unknown branch id", async () => {
+      await expectStatus(
+        () =>
+          OfferService.createOffer(
+            "kg",
+            "c1",
+            basePayload({ additionalBranchIds: ["nope"] }),
+          ),
+        400,
+      );
+      expect(OfferManager.storeOffer.called).to.equal(false);
+    });
+
+    it("createOffer rejects a non-array additionalBranchIds", async () => {
+      let error;
+      try {
+        await OfferService.createOffer(
+          "kg",
+          "c1",
+          basePayload({ additionalBranchIds: "b2" }),
+        );
+      } catch (e) {
+        error = e;
+      }
+      expect(error).to.deep.include({
+        message: "Invalid additional branches",
+        status: 400,
+      });
+    });
+
+    it("createOffer rejects more than 20 additional locations", async () => {
+      const ids = Array.from({ length: 21 }, (_, i) => `x${i}`);
+      let error;
+      try {
+        await OfferService.createOffer(
+          "kg",
+          "c1",
+          basePayload({ additionalBranchIds: ids }),
+        );
+      } catch (e) {
+        error = e;
+      }
+      expect(error).to.deep.include({
+        message: "Too many additional locations (max 20)",
+        status: 400,
+      });
+      expect(OfferManager.storeOffer.called).to.equal(false);
+    });
+
+    it("updateOffer keeps existing additionalLocations when the payload has no additionalBranchIds", async () => {
+      const existing = existingOffer();
+      OfferManager.getOffer.resolves(existing);
+      await OfferService.updateOffer("kg", "c1", "o1", basePayload());
+      expect(stored().additionalLocations).to.deep.equal(
+        existing.additionalLocations,
+      );
+    });
+
+    it("updateOffer keeps a legacy offer without the field at an empty list", async () => {
+      OfferManager.getOffer.resolves(
+        existingOffer({ additionalLocations: undefined }),
+      );
+      await OfferService.updateOffer("kg", "c1", "o1", basePayload());
+      expect(stored().additionalLocations).to.deep.equal([]);
+    });
+
+    it("updateOffer removes an additional location that became the main location", async () => {
+      OfferManager.getOffer.resolves(existingOffer());
+      await OfferService.updateOffer(
+        "kg",
+        "c1",
+        "o1",
+        basePayload({ branchId: "b2" }),
+      );
+      expect(stored().branchId).to.equal("b2");
+      expect(stored().additionalLocations).to.deep.equal([]);
+    });
+
+    it("updateOffer removes the main location from a submitted list too", async () => {
+      OfferManager.getOffer.resolves(existingOffer());
+      await OfferService.updateOffer(
+        "kg",
+        "c1",
+        "o1",
+        basePayload({ branchId: "b2", additionalBranchIds: ["b2", "b1"] }),
+      );
+      expect(stored().additionalLocations.map((l) => l.branchId)).to.deep.equal(
+        ["b1"],
+      );
+    });
+
+    it("updateOffer with an empty array clears additionalLocations", async () => {
+      OfferManager.getOffer.resolves(existingOffer());
+      await OfferService.updateOffer(
+        "kg",
+        "c1",
+        "o1",
+        basePayload({ additionalBranchIds: [] }),
+      );
+      expect(stored().additionalLocations).to.deep.equal([]);
+    });
+
+    it("updateOffer replaces the list when additionalBranchIds is given", async () => {
+      OfferManager.getOffer.resolves(existingOffer());
+      await OfferService.updateOffer(
+        "kg",
+        "c1",
+        "o1",
+        basePayload({ additionalBranchIds: ["b3"] }),
+      );
+      expect(stored().additionalLocations.map((l) => l.branchId)).to.deep.equal(
+        ["b3"],
+      );
+    });
+
+    it("updateOffer rejects a foreign branch and stores nothing", async () => {
+      OfferManager.getOffer.resolves(existingOffer());
+      await expectStatus(
+        () =>
+          OfferService.updateOffer(
+            "kg",
+            "c1",
+            "o1",
+            basePayload({ additionalBranchIds: ["bx"] }),
+          ),
+        400,
+      );
+      expect(OfferManager.storeOffer.called).to.equal(false);
+    });
+  });
+
   describe("public", () => {
     it("getPublicOffer: 404 for a non-online offer", async () => {
       OfferManager.getOffer.resolves({ id: "o1", status: "Entwurf" });

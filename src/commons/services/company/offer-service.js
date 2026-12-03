@@ -145,6 +145,53 @@ function toPublicOfferMediaDto(media) {
   };
 }
 
+const MAX_ADDITIONAL_LOCATIONS = 20;
+
+// undefined = field missing from the request (keep what is stored);
+// otherwise a list of Branch objects, null = head office
+async function resolveAdditionalBranches(
+  tenantId,
+  companyId,
+  mainBranchId,
+  rawIds,
+) {
+  if (rawIds === undefined) {
+    return undefined;
+  }
+  if (!Array.isArray(rawIds)) {
+    throw { message: "Invalid additional branches", status: 400 };
+  }
+  if (rawIds.length > MAX_ADDITIONAL_LOCATIONS) {
+    throw {
+      message: `Too many additional locations (max ${MAX_ADDITIONAL_LOCATIONS})`,
+      status: 400,
+    };
+  }
+  const ids = [];
+  for (const raw of rawIds) {
+    if (typeof raw !== "string") {
+      throw { message: "Invalid additional branch", status: 400 };
+    }
+    const id = raw.trim();
+    if (id !== mainBranchId && !ids.includes(id)) {
+      ids.push(id);
+    }
+  }
+  const result = [];
+  for (const id of ids) {
+    if (!id) {
+      result.push(null);
+      continue;
+    }
+    const found = await CompanyBranchManager.getBranch(tenantId, id);
+    if (!found || found.companyId !== companyId) {
+      throw { message: "Invalid additional branch", status: 400 };
+    }
+    result.push(found);
+  }
+  return result;
+}
+
 async function validateOfferPayload(tenantId, companyId, payload) {
   const title = String(payload.title || "").trim();
   if (!title || title.length > 200) {
@@ -159,6 +206,13 @@ async function validateOfferPayload(tenantId, companyId, payload) {
       throw { message: "Invalid branch", status: 400 };
     }
   }
+
+  const additionalBranches = await resolveAdditionalBranches(
+    tenantId,
+    companyId,
+    branch ? branch.id : "",
+    payload.additionalBranchIds,
+  );
 
   const industryId = String(payload.industryId || "").trim();
   const internshipTypeId = String(payload.internshipTypeId || "").trim();
@@ -232,6 +286,7 @@ async function validateOfferPayload(tenantId, companyId, payload) {
   return {
     title,
     branch,
+    additionalBranches,
     industryId,
     internshipTypeId,
     minAge,
@@ -275,6 +330,12 @@ class OfferService {
     );
 
     const loc = fields.branch ?? company;
+    const additionalLocations = (fields.additionalBranches || []).map(
+      (extra) =>
+        extra
+          ? snapshotLocation(extra, extra.id)
+          : snapshotLocation(company, ""),
+    );
     const offer = await OfferManager.storeOffer({
       id: uuidv4(),
       tenantId,
@@ -290,6 +351,7 @@ class OfferService {
       postalCode: loc.postalCode,
       districtId: loc.districtId,
       location: loc.location || null,
+      additionalLocations,
       requirements: fields.requirements,
       additionalInfo: fields.additionalInfo,
       aboutUs: fields.aboutUs,
@@ -344,6 +406,18 @@ class OfferService {
     }
 
     const loc = fields.branch ?? company;
+    const mainBranchId = fields.branch ? fields.branch.id : "";
+    // field missing (old frontend): keep the stored list, minus the new main site
+    const additionalLocations = fields.additionalBranches
+      ? fields.additionalBranches.map((extra) =>
+          extra
+            ? snapshotLocation(extra, extra.id)
+            : snapshotLocation(company, ""),
+        )
+      : (Array.isArray(existing.additionalLocations)
+          ? existing.additionalLocations
+          : []
+        ).filter((entry) => ((entry && entry.branchId) || "") !== mainBranchId);
     const offer = await OfferManager.storeOffer({
       ...existing,
       branchId: fields.branch ? fields.branch.id : "",
@@ -357,6 +431,7 @@ class OfferService {
       postalCode: loc.postalCode,
       districtId: loc.districtId,
       location: loc.location || null,
+      additionalLocations,
       requirements: fields.requirements,
       additionalInfo: fields.additionalInfo,
       aboutUs: fields.aboutUs,
