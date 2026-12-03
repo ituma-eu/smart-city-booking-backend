@@ -7,6 +7,7 @@ describe("CompanyService — profile", () => {
   let CompanyManager;
   let TaxonomyTermManager;
   let CompanyMediaManager;
+  let OfferManager;
   let CompanyService;
 
   const existing = () => ({
@@ -44,7 +45,10 @@ describe("CompanyService — profile", () => {
       removeMedia: sandbox.stub().resolves(),
     };
 
+    OfferManager = { updateLocationSnapshots: sandbox.stub().resolves(0) };
+
     mock("../../src/commons/data-managers/company-manager", CompanyManager);
+    mock("../../src/commons/data-managers/offer-manager", OfferManager);
     mock(
       "../../src/commons/data-managers/taxonomy-term-manager",
       TaxonomyTermManager,
@@ -104,6 +108,41 @@ describe("CompanyService — profile", () => {
       });
       const stored = CompanyManager.storeCompany.firstCall.args[0];
       expect(stored.logoUrl).to.equal("keep.png");
+    });
+
+    it("pushes a changed address into its head-office offers", async () => {
+      CompanyManager.getCompany.resolves({ ...existing(), location: null });
+      TaxonomyTermManager.getTerm.resolves({ type: "district", active: true });
+      await CompanyService.updateCompanyProfile("kielregion", "c1", {
+        name: "Alt GmbH",
+        city: "Rendsburg",
+        postalCode: "24768",
+        districtId: "d-rd",
+        lat: 54.3,
+        lng: 9.66,
+      });
+      expect(
+        OfferManager.updateLocationSnapshots.calledOnceWith(
+          "kielregion",
+          "c1",
+          "",
+          {
+            city: "Rendsburg",
+            postalCode: "24768",
+            districtId: "d-rd",
+            location: { type: "Point", coordinates: [9.66, 54.3] },
+          },
+        ),
+      ).to.equal(true);
+    });
+
+    it("leaves offers alone when address and position are unchanged", async () => {
+      CompanyManager.getCompany.resolves({ ...existing(), location: null });
+      await CompanyService.updateCompanyProfile("kielregion", "c1", {
+        name: "Neu GmbH",
+        phone: "999",
+      });
+      expect(OfferManager.updateLocationSnapshots.called).to.equal(false);
     });
 
     it("throws 404 when the company does not exist", async () => {

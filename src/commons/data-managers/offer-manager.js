@@ -66,6 +66,22 @@ class OfferManager {
     return OfferModel.countDocuments({ tenantId, companyId, branchId });
   }
 
+  // Rewrites the stored location copy on all offers of one location
+  // (branchId "" = head office). Returns the number of modified offers.
+  static async updateLocationSnapshots(
+    tenantId,
+    companyId,
+    branchId,
+    snapshot,
+  ) {
+    const { city, postalCode, districtId, location } = snapshot;
+    const result = await OfferModel.updateMany(
+      { tenantId, companyId, branchId },
+      { $set: { city, postalCode, districtId, location } },
+    );
+    return result.modifiedCount;
+  }
+
   static async listForModeration(tenantId, filters = {}) {
     const query = {
       tenantId,

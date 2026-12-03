@@ -83,6 +83,48 @@ function buildLocation(lat, lng) {
   return { type: "Point", coordinates: [lngNum, latNum] };
 }
 
+function sameCoordinates(a, b) {
+  const pa = a && Array.isArray(a.coordinates) ? a.coordinates : null;
+  const pb = b && Array.isArray(b.coordinates) ? b.coordinates : null;
+  if (!pa || !pb) {
+    return !pa && !pb;
+  }
+  return pa[0] === pb[0] && pa[1] === pb[1];
+}
+
+function toLocationSnapshot(source) {
+  return {
+    city: source.city,
+    postalCode: source.postalCode,
+    districtId: source.districtId,
+    location: source.location || null,
+  };
+}
+
+// offers keep a copy of their location; refresh it when the source changed
+async function propagateLocationSnapshot(
+  tenantId,
+  companyId,
+  branchId,
+  before,
+  after,
+) {
+  const unchanged =
+    before.city === after.city &&
+    before.postalCode === after.postalCode &&
+    before.districtId === after.districtId &&
+    sameCoordinates(before.location, after.location);
+  if (unchanged) {
+    return;
+  }
+  await OfferManager.updateLocationSnapshots(
+    tenantId,
+    companyId,
+    branchId,
+    toLocationSnapshot(after),
+  );
+}
+
 function normalizeBranch(payload, existing) {
   const base = existing || {};
 
@@ -871,6 +913,7 @@ class CompanyService {
     };
 
     await CompanyManager.storeCompany(updated);
+    await propagateLocationSnapshot(tenantId, companyId, "", company, updated);
     await AuditLogService.record(
       tenantId,
       "update",
@@ -976,6 +1019,13 @@ class CompanyService {
       logoUrl: branch.logoUrl,
       created: branch.created,
     });
+    await propagateLocationSnapshot(
+      tenantId,
+      companyId,
+      branchId,
+      branch,
+      updated,
+    );
     await AuditLogService.record(
       tenantId,
       "update",

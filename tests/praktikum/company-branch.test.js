@@ -44,7 +44,10 @@ describe("CompanyService — branches", () => {
     MemberInvitationManager = {
       getPendingByCompany: sandbox.stub().resolves([]),
     };
-    OfferManager = { countByBranch: sandbox.stub().resolves(0) };
+    OfferManager = {
+      countByBranch: sandbox.stub().resolves(0),
+      updateLocationSnapshots: sandbox.stub().resolves(0),
+    };
 
     mock("../../src/commons/data-managers/company-manager", CompanyManager);
     mock("../../src/commons/data-managers/offer-manager", OfferManager);
@@ -265,6 +268,33 @@ describe("CompanyService — branches", () => {
         type: "Point",
         coordinates: [10.13, 54.32],
       });
+    });
+  });
+
+  describe("updateCompanyBranch location snapshots", () => {
+    it("pushes a changed address into the offers of that branch", async () => {
+      CompanyBranchManager.getBranch.resolves(existingBranch());
+      await CompanyService.updateCompanyBranch("kielregion", "c1", "b1", {
+        name: "Neu",
+        city: "Rendsburg",
+      });
+      expect(
+        OfferManager.updateLocationSnapshots.calledOnceWith(
+          "kielregion",
+          "c1",
+          "b1",
+          sinon.match.object,
+        ),
+      ).to.equal(true);
+    });
+
+    it("leaves offers alone when address and position are unchanged", async () => {
+      CompanyBranchManager.getBranch.resolves(existingBranch());
+      await CompanyService.updateCompanyBranch("kielregion", "c1", "b1", {
+        name: "Neu",
+        city: "Kiel",
+      });
+      expect(OfferManager.updateLocationSnapshots.called).to.equal(false);
     });
   });
 
