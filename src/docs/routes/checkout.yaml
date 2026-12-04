@@ -1167,6 +1167,7 @@ components:
             - checkout.max_booking_date_exceeded
             - checkout.time_in_past
             - checkout.insufficient_lead_time
+            - checkout.outside_validity_period
             - checkout.event_in_past
             - checkout.event_full
             - checkout.event_not_found
