@@ -20,6 +20,7 @@ const {
   requestLogger,
   startHeartbeat,
 } = require("./middleware/logger.js");
+const WebhookDeliveryService = require("./commons/services/domain-event/webhook-delivery-service");
 const lazyBrowser = require("./commons/pdf-service/LazyBrowser");
 const { errorHandler } = require("./middleware/error-handler");
 const { assertStorageConfig } = require("./commons/services/storage");
@@ -179,6 +180,9 @@ dbm.connect().then(() => {
     try {
       await seed(dbm.dbClient.connection);
       await migrationState.track(() => runMigrations(dbm.dbClient.connection));
+      // Delivers the domain events to the tenants' webhooks: new ones right
+      // away, due retries by its own sweep.
+      WebhookDeliveryService.start();
       // Not migrating is not an error: the legacy resolver route keeps serving
       // the old tree until the media CLI has run (§4.10).
       await warnIfImportPending();
