@@ -58,7 +58,7 @@ router.get(
 );
 router.get(
   "/bookables/:id/bookings",
-  publicRoute("bookable", "relatedBookings"),
+  publicRoute("bookable", "relatedBookings", { also: ["assignedBookings"] }),
   BookingController.getRelatedBookings,
 );
 router.get(
@@ -429,7 +429,7 @@ router.post(
 // The preview belongs to the administration's cancellation of the group.
 router.get(
   "/group-bookings/:id/cancellation-refund-preview",
-  authorize("groupBooking", "reject"),
+  authorize("groupBooking", "refundPreview"),
   GroupBookingController.getCancellationRefundPreview,
 );
 router.post(
@@ -437,10 +437,12 @@ router.post(
   authorize("groupBooking", "reject"),
   GroupBookingController.rejectGroupBooking,
 );
-// The reinstatement takes the right of the cancellation it undoes.
+// The reinstatement takes the level of the cancellation it undoes, in an
+// entry of its own: the assigned user of a bookable decides requests and
+// reinstates nothing.
 router.post(
   "/group-bookings/:id/reinstate",
-  authorize("groupBooking", "reject"),
+  authorize("groupBooking", "reinstate"),
   GroupBookingController.reinstateGroupBooking,
 );
 router.get(

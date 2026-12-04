@@ -1625,7 +1625,7 @@
   },
   "GET /api/:tenant/bookings/:id/commit": {
     "anonymous": 401,
-    "signedIn": "403 {\"error\":\"ForbiddenError\",\"code\":\"forbidden\",\"statusCode\":403,\"params\":{}}",
+    "signedIn": 404,
     "roleHolder": 409,
     "tenantOwner": 409,
     "instanceOwner": 409,
@@ -1681,7 +1681,7 @@
   },
   "POST /api/:tenant/bookings/:id/reject": {
     "anonymous": 401,
-    "signedIn": "403 {\"error\":\"ForbiddenError\",\"code\":\"forbidden\",\"statusCode\":403,\"params\":{}}",
+    "signedIn": 404,
     "roleHolder": 200,
     "tenantOwner": 200,
     "instanceOwner": 200,
@@ -1817,7 +1817,7 @@
   },
   "POST /api/:tenant/group-bookings/:id/commit": {
     "anonymous": 401,
-    "signedIn": "403 {\"error\":\"ForbiddenError\",\"code\":\"forbidden\",\"statusCode\":403,\"params\":{}}",
+    "signedIn": 404,
     "roleHolder": 409,
     "tenantOwner": 409,
     "instanceOwner": 409,
@@ -1841,7 +1841,7 @@
   },
   "POST /api/:tenant/group-bookings/:id/reject": {
     "anonymous": 401,
-    "signedIn": "403 {\"error\":\"ForbiddenError\",\"code\":\"forbidden\",\"statusCode\":403,\"params\":{}}",
+    "signedIn": 404,
     "roleHolder": 200,
     "tenantOwner": 200,
     "instanceOwner": 200,
