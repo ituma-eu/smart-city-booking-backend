@@ -24,6 +24,9 @@ const {
 
 const NOMINATIM = "https://nominatim.openstreetmap.org/search";
 const MIN_INTERVAL_MS = 1100;
+const REQUEST_TIMEOUT_MS = 30000;
+const MAX_ATTEMPTS = 4;
+const RETRY_PAUSE_MS = 5000;
 
 function parseArgs(argv) {
   const args = { apply: false };
@@ -61,16 +64,30 @@ function makeGeocode(contact) {
       postalcode: postalCode,
       city,
     }).toString();
+    // A cold query can hang on the public instance; retry a hung or failed
+    // request a few times before giving up (still one request at a time).
     let res;
-    try {
-      res = await fetch(url, {
-        headers: { "User-Agent": userAgent },
-        signal: AbortSignal.timeout(15000),
-      });
-    } catch (err) {
-      throw new Error(
-        `Nominatim request failed (${err.name}${err.cause && err.cause.code ? `, ${err.cause.code}` : ""}) for "${street}, ${postalCode} ${city}", stopping`,
-      );
+    for (let attempt = 1; ; attempt++) {
+      const started = Date.now();
+      try {
+        res = await fetch(url, {
+          headers: { "User-Agent": userAgent },
+          signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+        });
+        break;
+      } catch (err) {
+        const what = `${err.name}${err.cause && err.cause.code ? `, ${err.cause.code}` : ""} after ${Date.now() - started} ms`;
+        if (attempt >= MAX_ATTEMPTS) {
+          throw new Error(
+            `Nominatim request failed (${what}, attempt ${attempt} of ${MAX_ATTEMPTS}) for "${street}, ${postalCode} ${city}", stopping`,
+          );
+        }
+        console.error(
+          `Nominatim request failed (${what}) for "${street}, ${postalCode} ${city}", retrying (attempt ${attempt} of ${MAX_ATTEMPTS})`,
+        );
+        await sleep(RETRY_PAUSE_MS);
+        last = Date.now();
+      }
     }
     if (res.status === 403 || res.status === 429) {
       throw new Error(
@@ -86,6 +103,37 @@ function makeGeocode(contact) {
       displayName: hits[0].display_name || "",
       postcode: hits[0].address && hits[0].address.postcode,
     };
+  };
+}
+
+// Same conditions under which planBackfill asks the geocoder.
+const filled = (v) => typeof v === "string" && v.trim() !== "";
+const needsGeocoding = (e) =>
+  !(
+    e.location &&
+    Array.isArray(e.location.coordinates) &&
+    e.location.coordinates.length === 2
+  ) &&
+  filled(e.street) &&
+  filled(e.postalCode) &&
+  filled(e.city);
+
+// One progress line per address on stderr, so stdout stays the plan.
+function withProgress(geocode, total) {
+  let done = 0;
+  console.error(
+    `Geocoding ${total} address(es), about ${Math.ceil((total * MIN_INTERVAL_MS) / 1000)} s`,
+  );
+  return async (address) => {
+    const started = Date.now();
+    const hit = await geocode(address);
+    done++;
+    const width = 20;
+    const full = total ? Math.round((done / total) * width) : width;
+    console.error(
+      `[${"#".repeat(full)}${".".repeat(width - full)}] ${done}/${total} ${address.street}, ${address.postalCode} ${address.city}: ${hit ? "hit" : "no hit"} (${Date.now() - started} ms)`,
+    );
+    return hit;
   };
 }
 
@@ -273,7 +321,10 @@ async function main() {
       companies,
       branches,
       offers,
-      geocode: makeGeocode(args.contact),
+      geocode: withProgress(
+        makeGeocode(args.contact),
+        [...companies, ...branches].filter(needsGeocoding).length,
+      ),
     });
     printPlan(plan);
     if (args.planOut) {
